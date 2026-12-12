@@ -79,6 +79,7 @@ private:
     bool m_probed = false;
     bool m_loggingIn = false;
     bool m_operatorRetried = false;
+    bool m_conflictRetried = false;
     QHash<QString, qint64> m_poked;
     QNetworkAccessManager *m_auth = nullptr;
     QProcess *m_daemonProc = nullptr;

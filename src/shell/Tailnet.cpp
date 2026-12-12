@@ -281,6 +281,7 @@ void Tailnet::login(const QString &user, const QString &password)
     }
 
     m_loggingIn = true;
+    m_conflictRetried = false;
     m_pendingUser = user.toLower().trimmed();
     m_pendingPassword = password;
     tryLogin(m_pendingUser, m_pendingPassword);
@@ -344,7 +345,13 @@ void Tailnet::registerAccount(const QString &user, const QString &password)
                 QJsonDocument(body).toJson(QJsonDocument::Compact),
                 [this, user, password](int code, const QByteArray &data) {
         if (code == 409) {
-            // 账号已存在 → 之前那次 401 就是密码错了
+            // 账号已存在。可能是密码真错，也可能是两台机器同时首次登录的时序撞上，
+            // 对端刚注册完——再试一次登录，让正确密码走通
+            if (!m_conflictRetried) {
+                m_conflictRetried = true;
+                tryLogin(user, password);
+                return;
+            }
             m_loggingIn = false;
             emit loginFinished(false, QStringLiteral("账号或密码错误"));
             return;
