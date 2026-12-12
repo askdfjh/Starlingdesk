@@ -172,7 +172,7 @@ func install() {
 		"dir=in", "action=allow", "protocol=TCP", "localport=47984-48010",
 		"enable=yes", "profile=any")
 	run("netsh", "advfirewall", "firewall", "add", "rule", "name=RemoteDesk-Ports-UDP",
-		"dir=in", "action=allow", "protocol=UDP", "localport=47998-48000",
+		"dir=in", "action=allow", "protocol=UDP", "localport=47998-48010",
 		"enable=yes", "profile=any")
 	run("sc", "start", "Tailscale")
 	time.Sleep(3 * time.Second)
