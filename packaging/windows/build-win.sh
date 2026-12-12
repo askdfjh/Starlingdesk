@@ -7,9 +7,30 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEPS="$ROOT/.deps"
 QT="$DEPS/qt/6.8.3/mingw_64"
 OUT="$ROOT/dist/win/RemoteDesk"
-MINGW_LIB="/usr/x86_64-w64-mingw32/bin"
+# 壳必须用与 Qt 同版本的 mingw 编译。Qt 官方 mingw 包由 GCC 13.1 构建，
+# 用别的版本（例如 GCC 16）编出来的 exe 与 Qt 链接的 libstdc++ ABI 不一致，
+# 启动时会在创建窗口的阶段 0xC0000374（堆损坏）直接崩掉，表现为双击无反应。
+# 换工具链时把它对准 Qt 的版本，或设 RD_ALLOW_GCC_MISMATCH=1 强行跳过校验。
+MINGW_BIN="${MINGW_BIN:-/usr/x86_64-w64-mingw32/bin}"
+MINGW_LIB="$MINGW_BIN"
+
+# 可选：直接使用别处编好的壳，跳过交叉编译与工具链校验。
+# 典型用法是在 Windows 上跑 packaging/windows/build-win-native.ps1，
+# 把它产出的 bundle 目录传过来：
+#   RD_SHELL_EXE=/path/to/shell-bundle/RemoteDesk.exe ./build-win.sh
+# 这样构建机就不需要装同版本的 mingw。
+SHELL_EXE="${RD_SHELL_EXE:-}"
+# 随包运行库目录：默认取壳所在目录（bundle 里会带这三个 DLL）
+RUNTIME_DIR="${RD_RUNTIME_DIR:-}"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+
+# Qt 官方 mingw 包由 GCC 13.1 构建；换 Qt 版本时同步改这个期望值
+QT_GCC_EXPECTED="${QT_GCC_EXPECTED:-13}"
+
+host_gcc_version() {
+    "$MINGW_BIN/x86_64-w64-mingw32-g++" -dumpversion 2>/dev/null || echo unknown
+}
 
 log "生成图标"
 ICON="$ROOT/packaging/linux/remotedesk.svg"
@@ -20,24 +41,76 @@ convert "/tmp/rd-16.png" "/tmp/rd-32.png" "/tmp/rd-48.png" "/tmp/rd-64.png" \
         "/tmp/rd-128.png" "/tmp/rd-256.png" "$ROOT/packaging/windows/remotedesk.ico"
 rm -f /tmp/rd-*.png
 
-log "交叉编译壳"
-cmake -S "$ROOT" -B "$ROOT/build/win" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_TOOLCHAIN_FILE="$ROOT/packaging/windows/toolchain-mingw.cmake" \
-    -DCMAKE_PREFIX_PATH="$QT" -DQT_HOST_PATH="$DEPS/qthost/6.8.3/gcc_64" >/dev/null
-cmake --build "$ROOT/build/win" --target remotedesk -j"$(nproc)" >/dev/null
+if [ -n "$SHELL_EXE" ]; then
+    log "使用外部壳: $SHELL_EXE（跳过交叉编译）"
+    [ -f "$SHELL_EXE" ] || { echo "找不到 RD_SHELL_EXE 指向的文件"; exit 1; }
+    if [ -z "$RUNTIME_DIR" ]; then
+        RUNTIME_DIR="$(cd "$(dirname "$SHELL_EXE")" && pwd)"
+    fi
+    [[ "$SHELL_EXE" = /* ]] || SHELL_EXE="$(cd "$(dirname "$SHELL_EXE")" && pwd)/$(basename "$SHELL_EXE")"
+else
+    log "校验工具链"
+    HOST_GCC="$(host_gcc_version)"
+    log "Qt 期望 GCC ${QT_GCC_EXPECTED}.x，交叉工具链 GCC ${HOST_GCC}"
+    if [ "$HOST_GCC" != "unknown" ]; then
+        if [ "${HOST_GCC%%.*}" != "${QT_GCC_EXPECTED%%.*}" ] && [ "${RD_ALLOW_GCC_MISMATCH:-0}" != "1" ]; then
+            printf '\033[1;31m错误\033[0m Qt 用 GCC %s.x 构建，当前交叉工具链是 GCC %s。\n' "$QT_GCC_EXPECTED" "$HOST_GCC"
+            echo "       版本不一致编出来的 exe 会在启动创建窗口时崩溃（0xC0000374）。"
+            echo "       请把 MINGW_BIN 指向 GCC ${QT_GCC_EXPECTED}.x 的 mingw，"
+            echo "       或改用 packaging/windows/build-win-native.ps1 在 Windows 上用 Qt 自带的 mingw 编译，"
+            echo "       再用 RD_SHELL_EXE 指向它的产物；"
+            echo "       或设 RD_ALLOW_GCC_MISMATCH=1 跳过校验。"
+            exit 1
+        fi
+    fi
+
+    log "交叉编译壳"
+    cmake -S "$ROOT" -B "$ROOT/build/win" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="$ROOT/packaging/windows/toolchain-mingw.cmake" \
+        -DCMAKE_PREFIX_PATH="$QT" -DQT_HOST_PATH="$DEPS/qthost/6.8.3/gcc_64" >/dev/null
+    cmake --build "$ROOT/build/win" --target remotedesk -j"$(nproc)" >/dev/null
+    EXE="$ROOT/build/win/src/shell/remotedesk.exe"
+    RUNTIME_DIR="$MINGW_LIB"
+fi
+
+# 产物再校验一次：确认 exe 真是用期望的 GCC 编出来的。
+# 曾经出过 GCC 15/16 编的 exe 配 Qt 的 GCC 13.1 运行库，装完双击直接退出。
+log "校验产物"
+EXE_GCC="$(grep -a -o 'GCC: ([^)]*) [0-9][0-9.]*' "$EXE" 2>/dev/null \
+    | sed 's/.*) //' | sort -u | tr '\n' ' ')"
+EXE_GCC="${EXE_GCC% }"
+if [ -z "$EXE_GCC" ]; then
+    printf '\033[1;33m警告\033[0m 读不出 exe 的 GCC 版本，无法确认与 Qt 匹配\n'
+else
+    log "exe 编译用 GCC: ${EXE_GCC}"
+    for v in $EXE_GCC; do
+        if [ "${v%%.*}" != "${QT_GCC_EXPECTED%%.*}" ] && [ "${RD_ALLOW_GCC_MISMATCH:-0}" != "1" ]; then
+            printf '\033[1;31m错误\033[0m exe 里有 GCC %s 编译的代码，与 Qt 的 GCC %s.x 不匹配，\n' \
+                "$v" "$QT_GCC_EXPECTED"
+            echo "       这个 exe 装到机器上会在创建窗口时崩溃。已中止，不生成安装包。"
+            exit 1
+        fi
+    done
+fi
 
 log "组装目录"
 rm -rf "$OUT"
 mkdir -p "$OUT/platforms" "$OUT/styles" "$OUT/imageformats" "$OUT/tls" "$OUT/iconengines" \
          "$OUT/bin/sunshine" "$OUT/bin/moonlight"
-install -m755 "$ROOT/build/win/src/shell/remotedesk.exe" "$OUT/RemoteDesk.exe"
+install -m755 "$EXE" "$OUT/RemoteDesk.exe"
 
 for dll in Qt6Core Qt6Gui Qt6Widgets Qt6Network; do
     install -m755 "$QT/bin/$dll.dll" "$OUT/"
 done
-# mingw 运行库（GCC 16，向下兼容 Qt 自带的 13.1 构建）
+# mingw 运行库：必须与编译 exe 的 GCC 同版本（也就与 Qt 的构建版本一致）
 for dll in libgcc_s_seh-1 libstdc++-6 libwinpthread-1; do
-    install -m755 "$MINGW_LIB/$dll.dll" "$OUT/"
+    if [ -f "$RUNTIME_DIR/$dll.dll" ]; then
+        install -m755 "$RUNTIME_DIR/$dll.dll" "$OUT/"
+    else
+        printf '\033[1;31m错误\033[0m 缺少运行库 %s（找的是 %s）\n' "$dll.dll" "$RUNTIME_DIR"
+        echo "       用 RD_SHELL_EXE 时，运行库要跟壳放同一个目录，或用 RD_RUNTIME_DIR 指定。"
+        exit 1
+    fi
 done
 
 install -m755 "$QT/plugins/platforms/qwindows.dll" "$OUT/platforms/"

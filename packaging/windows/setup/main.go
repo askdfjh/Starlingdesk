@@ -90,10 +90,28 @@ func run(name string, args ...string) string {
 	return text
 }
 
-func extract(dest string) error {
+// 被占用的文件（正在运行的 tailscaled.exe 之类）没法覆盖写，但可以改名挪开。
+// 挪到 xxx.rdold 再写新文件，装完再删，删不掉就留给卸载/重启。
+func stash(target string) (string, error) {
+	for i := 0; i < 100; i++ {
+		alt := fmt.Sprintf("%s.rdold%d", target, i)
+		if _, err := os.Stat(alt); err == nil {
+			continue
+		}
+		if err := os.Rename(target, alt); err == nil {
+			return alt, nil
+		} else {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("找不到可用的临时名字")
+}
+
+func extract(dest string) ([]string, error) {
+	var stashed []string
 	zr, err := zip.NewReader(bytes.NewReader(payload), int64(len(payload)))
 	if err != nil {
-		return err
+		return stashed, err
 	}
 	for _, f := range zr.File {
 		target := filepath.Join(dest, f.Name)
@@ -102,30 +120,37 @@ func extract(dest string) error {
 		}
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
+				return stashed, err
 			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
+			return stashed, err
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return err
+			return stashed, err
 		}
 		out, err := os.Create(target)
 		if err != nil {
+			// 文件被占用：挪开再写
+			if alt, e2 := stash(target); e2 == nil {
+				stashed = append(stashed, alt)
+				out, err = os.Create(target)
+			}
+		}
+		if err != nil {
 			rc.Close()
-			return err
+			return stashed, fmt.Errorf("%s（%v）", f.Name, err)
 		}
 		_, err = io.Copy(out, rc)
 		out.Close()
 		rc.Close()
 		if err != nil {
-			return err
+			return stashed, err
 		}
 	}
-	return nil
+	return stashed, nil
 }
 
 func shortcut(lnk, target, icon string) {
@@ -135,14 +160,47 @@ func shortcut(lnk, target, icon string) {
 	run("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
 }
 
+// 覆盖安装时，正在运行的壳和 tailscaled 会锁住文件导致解压失败。
+// 先把指向本目录的进程/服务停掉，装完再拉起来。
+func releaseLocks(dest string) {
+	run("taskkill", "/IM", "RemoteDesk.exe", "/F")
+	q := strings.ReplaceAll(dest, `'`, `''`)
+	run("powershell", "-NoProfile", "-NonInteractive", "-Command",
+		fmt.Sprintf(`Get-Process tailscaled,sunshine,RemoteDesk -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '%s*' } | Stop-Process -Force`, q))
+	// 停服务要等它真停，否则 exe 还锁着
+	if strings.Contains(run("sc", "qc", "Tailscale"), dest) {
+		run("sc", "stop", "Tailscale")
+		for i := 0; i < 10; i++ {
+			if strings.Contains(run("sc", "query", "Tailscale"), "STOPPED") {
+				break
+			}
+			time.Sleep(1 * time.Second)
+		}
+	}
+	time.Sleep(1 * time.Second)
+}
+
 func install() {
 	openLog()
 	logf("===== 开始安装 %s =====", appName)
 
 	dest := appDir()
 	logf("安装目录: %s", dest)
-	if err := extract(dest); err != nil {
+	releaseLocks(dest)
+
+	var stashed []string
+	var err error
+	for i := 0; i < 3; i++ {
+		if stashed, err = extract(dest); err == nil {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if err != nil {
 		fatal("解压失败：" + err.Error())
+	}
+	for _, s := range stashed {
+		os.Remove(s) // 删不掉就下次再说，不影响使用
 	}
 
 	exe := filepath.Join(dest, "RemoteDesk.exe")
@@ -154,6 +212,10 @@ func install() {
 	// 网络层：注册为系统服务，开机自启
 	tailscaled := filepath.Join(dest, "bin", "tailscaled.exe")
 	tailscale := filepath.Join(dest, "bin", "tailscale.exe")
+	// 跑着的还是挪开前的旧进程，先停掉，下面重新注册启动
+	if strings.Contains(run("sc", "qc", "Tailscale"), dest) {
+		run("sc", "stop", "Tailscale")
+	}
 	run(tailscaled, "install-system-daemon")
 	// 固定 UDP 端口，随机端口打洞基本必然失败只能靠中继
 	run("sc", "config", "Tailscale", "binPath=", `"`+tailscaled+`" --port=41641`)
