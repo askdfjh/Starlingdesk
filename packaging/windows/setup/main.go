@@ -157,11 +157,23 @@ func install() {
 	run(tailscaled, "install-system-daemon")
 	// 固定 UDP 端口，随机端口打洞基本必然失败只能靠中继
 	run("sc", "config", "Tailscale", "binPath=", `"`+tailscaled+`" --port=41641`)
-	// 放行网络层；没有入站规则只能一直走中继
-	run("netsh", "advfirewall", "firewall", "add", "rule", "name=RemoteDesk-Tailscaled",
-		"dir=in", "action=allow", "program="+tailscaled, "enable=yes", "profile=any")
-	run("netsh", "advfirewall", "firewall", "add", "rule", "name=RemoteDesk-Tailscaled-Out",
-		"dir=out", "action=allow", "program="+tailscaled, "enable=yes", "profile=any")
+	// 一次把需要接受入站的组件全部放行，别一个个踩
+	for _, exe := range []string{
+		tailscaled,
+		filepath.Join(dest, "bin", "sunshine", "sunshine.exe"),
+		filepath.Join(dest, "RemoteDesk.exe"),
+	} {
+		name := "RemoteDesk-" + strings.TrimSuffix(filepath.Base(exe), ".exe")
+		run("netsh", "advfirewall", "firewall", "add", "rule", "name="+name,
+			"dir=in", "action=allow", "program="+exe, "enable=yes", "profile=any")
+	}
+	// 被控端端口段（TCP 47984-48010 / UDP 47998-48000），程序路径变了也不会被挡
+	run("netsh", "advfirewall", "firewall", "add", "rule", "name=RemoteDesk-Ports-TCP",
+		"dir=in", "action=allow", "protocol=TCP", "localport=47984-48010",
+		"enable=yes", "profile=any")
+	run("netsh", "advfirewall", "firewall", "add", "rule", "name=RemoteDesk-Ports-UDP",
+		"dir=in", "action=allow", "protocol=UDP", "localport=47998-48000",
+		"enable=yes", "profile=any")
 	run("sc", "start", "Tailscale")
 	time.Sleep(3 * time.Second)
 	host, _ := os.Hostname()
@@ -213,8 +225,10 @@ func uninstall() {
 	dest := appDir()
 	run(filepath.Join(dest, "bin", "tailscaled.exe"), "uninstall-system-daemon")
 	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-Tailscaled")
-	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-Tailscaled-Out")
 	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-Sunshine")
+	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-RemoteDesk")
+	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-Ports-TCP")
+	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-Ports-UDP")
 	pub := os.Getenv("PUBLIC")
 	if pub == "" {
 		pub = `C:\Users\Public`
