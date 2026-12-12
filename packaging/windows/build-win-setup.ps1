@@ -124,6 +124,22 @@ if (-not (Test-Path $ico)) {
 }
 Copy-Item $ico (Join-Path $BuildDir 'remotedesk.ico') -Force
 
+# 排障入口（与 Linux 打包脚本保持一致）
+$debugCmd = @'
+@echo off
+set QT_DEBUG_PLUGINS=1
+set QT_LOGGING_RULES=*=true
+start "" "%~dp0RemoteDesk.exe"
+timeout /t 6 >nul
+if exist "%LOCALAPPDATA%\RemoteDesk\remotedesk.log" (
+    notepad "%LOCALAPPDATA%\RemoteDesk\remotedesk.log"
+) else (
+    echo 没有生成日志，程序可能在 Qt 初始化前就退出了。
+    pause
+)
+'@ -replace "`r?`n", "`r`n"
+[System.IO.File]::WriteAllText((Join-Path $BuildDir 'debug.cmd'), $debugCmd, [System.Text.Encoding]::GetEncoding(936))
+
 # ---------- 打 zip ----------
 Say "生成载荷 payload.zip"
 New-Item -ItemType Directory $DistDir -Force | Out-Null
