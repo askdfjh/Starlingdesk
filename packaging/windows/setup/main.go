@@ -209,14 +209,10 @@ func install() {
 
 	// 网络层：注册为系统服务，开机自启
 	tailscaled := filepath.Join(dest, "bin", "tailscaled.exe")
-<<<<<<< Updated upstream
-	tailscale := filepath.Join(dest, "bin", "tailscale.exe")
 	// 跑着的还是挪开前的旧进程，先停掉，下面重新注册启动
 	if strings.Contains(run("sc", "qc", "Tailscale"), dest) {
 		run("sc", "stop", "Tailscale")
 	}
-=======
->>>>>>> Stashed changes
 	run(tailscaled, "install-system-daemon")
 	// 固定 UDP 端口，随机端口打洞基本必然失败只能靠中继
 	run("sc", "config", "Tailscale", "binPath=", `"`+tailscaled+`" --port=41641`)
