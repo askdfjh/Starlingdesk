@@ -83,6 +83,52 @@ Type: filesandordirs; Name: "{commonappdata}\Sunshine"
 const
   ServiceName = 'Tailscale';
 
+// ===== 冲突检测：已安装的官方 Tailscale / Sunshine 与本产品撞服务名/撞端口 =====
+
+// 官方 Tailscale 客户端：注册表卸载项（HKLM/HKCU/32 位视图）+ 安装目录
+function OfficialTailscaleFound: Boolean;
+begin
+  Result :=
+    RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Tailscale') or
+    RegKeyExists(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Tailscale') or
+    RegKeyExists(HKCU, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Tailscale') or
+    DirExists(ExpandConstant('{pf}\Tailscale'));
+end;
+
+// 官方 Sunshine：注册表卸载项 + 安装目录 + SunshineService 服务
+// （与我们撞被控端口段 47984-48010，且服务名 SunshineService 与本产品无冲突但端口必冲突）
+function OfficialSunshineFound: Boolean;
+begin
+  Result :=
+    RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine') or
+    RegKeyExists(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine') or
+    DirExists(ExpandConstant('{pf}\Sunshine'));
+end;
+
+function InitializeSetup: Boolean;
+var
+  Conflicts: string;
+begin
+  Result := True;
+  Conflicts := '';
+
+  if OfficialTailscaleFound then
+    Conflicts := Conflicts + '·  Tailscale 官方客户端（与本产品共用 "Tailscale" 服务名）' + #13#10;
+  if OfficialSunshineFound then
+    Conflicts := Conflicts + '·  Sunshine 官方版（与本产品共用被控端口段 47984-48010）' + #13#10;
+
+  if Conflicts <> '' then
+  begin
+    MsgBox(
+      '检测到以下软件与 RemoteDesk 冲突，请先卸载它们，再重新运行本安装器：' + #13#10#13#10 +
+      Conflicts + #13#10 +
+      '安装已取消，未对系统做任何更改。', 
+      mbCriticalError, MB_OK);
+    Result := False; // 有冲突：中止安装，不进入向导
+  end;
+  // 没冲突：正常继续，进入安装向导
+end;
+
 // 执行命令，隐藏窗口，等待结束。返回退出码（失败返回 -1）
 function RunHidden(const Exe, Params: string): Integer;
 var
