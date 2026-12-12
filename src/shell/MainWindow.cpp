@@ -10,9 +10,12 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
+#include <QStackedWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -39,7 +42,14 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle(QStringLiteral("RemoteDesk"));
     resize(560, 660);
 
-    auto *root = new QVBoxLayout(this);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    m_pages = new QStackedWidget;
+    outer->addWidget(m_pages);
+
+    // ---------- 页 1：设备列表 ----------
+    auto *page = new QWidget;
+    auto *root = new QVBoxLayout(page);
     root->setContentsMargins(18, 16, 18, 14);
     root->setSpacing(12);
 
@@ -81,7 +91,60 @@ MainWindow::MainWindow(QWidget *parent)
     foot->addWidget(m_status);
     root->addLayout(foot);
 
+    m_pages->addWidget(page);
+
+    // ---------- 页 0：登录（账号不存在时，这一步即完成注册） ----------
+    auto *loginPage = new QWidget;
+    auto *loginLay = new QVBoxLayout(loginPage);
+    loginLay->setContentsMargins(18, 16, 18, 14);
+    loginLay->setSpacing(12);
+    loginLay->addStretch(2);
+
+    auto *loginBox = new QVBoxLayout;
+    loginBox->setSpacing(10);
+    loginBox->addWidget(makeLabel(QStringLiteral("RemoteDesk"), QStringLiteral("title"), 26));
+    loginBox->addWidget(makeLabel(QStringLiteral("登录后，同账号的设备自动互相可见"),
+                                  QStringLiteral("dim")));
+
+    m_userEdit = new QLineEdit;
+    m_userEdit->setPlaceholderText(QStringLiteral("账号"));
+    m_passEdit = new QLineEdit;
+    m_passEdit->setPlaceholderText(QStringLiteral("密码"));
+    m_passEdit->setEchoMode(QLineEdit::Password);
+
+    m_loginBtn = new QPushButton(QStringLiteral("登录"));
+    m_loginBtn->setObjectName(QStringLiteral("primary"));
+
+    m_loginHint = makeLabel(QStringLiteral("首次输入的账号密码将直接创建账号"), QStringLiteral("dim"));
+    m_loginHint->setWordWrap(true);
+
+    loginBox->addWidget(m_userEdit);
+    loginBox->addWidget(m_passEdit);
+    loginBox->addWidget(m_loginBtn);
+    loginBox->addWidget(m_loginHint);
+    loginLay->addLayout(loginBox);
+    loginLay->addStretch(3);
+
+    m_pages->addWidget(loginPage);
+    m_pages->setCurrentWidget(loginPage);
+
+    QSettings settings;
+    m_userEdit->setText(settings.value(QStringLiteral("account/username")).toString());
+
     m_net = new Tailnet(this);
+    connect(m_net, &Tailnet::loginFinished, this, [this](bool ok, const QString &error) {
+        m_loginBtn->setEnabled(true);
+        m_loginBtn->setText(QStringLiteral("登录"));
+        if (ok) {
+            m_loginHint->clear();
+            refresh();
+        } else if (!error.isEmpty()) {
+            m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
+            m_loginHint->setText(error);
+        }
+    });
+    connect(m_loginBtn, &QPushButton::clicked, this, &MainWindow::onLoginClicked);
+    connect(m_passEdit, &QLineEdit::returnPressed, this, &MainWindow::onLoginClicked);
 
     m_pairing = new Pairing(this);
     connect(m_pairing, &Pairing::progress, this, &MainWindow::setStatus);
@@ -100,6 +163,28 @@ MainWindow::MainWindow(QWidget *parent)
     timer->setInterval(4000);
     connect(timer, &QTimer::timeout, this, &MainWindow::refresh);
     timer->start();
+}
+
+void MainWindow::onLoginClicked()
+{
+    const QString user = m_userEdit->text().trimmed();
+    const QString pass = m_passEdit->text();
+    if (user.isEmpty() || pass.isEmpty()) {
+        m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
+        m_loginHint->setText(QStringLiteral("请输入账号和密码"));
+        return;
+    }
+    m_loginBtn->setEnabled(false);
+    m_loginBtn->setText(QStringLiteral("接入中…"));
+    m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
+    m_loginHint->setText(QStringLiteral("正在接入…"));
+    m_net->login(user, pass);
+}
+
+void MainWindow::showDevicePage()
+{
+    if (m_pages->currentWidget() != m_pages->widget(1))
+        m_pages->setCurrentIndex(1);
 }
 
 void MainWindow::setStatus(const QString &text)
@@ -183,6 +268,17 @@ void MainWindow::refresh()
         m_local->clear();
         return;
     }
+
+    // 未注册过节点就停在登录页；已注册（Running/Starting）直接进设备列表
+    const bool needsLogin = st.backend == QStringLiteral("NeedsLogin")
+        || st.backend == QStringLiteral("Stopped");
+    if (needsLogin) {
+        m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
+        if (m_loginBtn->isEnabled() && m_loginHint->text().isEmpty())
+            m_loginHint->setText(QStringLiteral("首次输入的账号密码将直接创建账号"));
+        return;
+    }
+    showDevicePage();
 
     const bool running = st.backend == QStringLiteral("Running");
     m_account->setText(running ? QStringLiteral("● 已接入 %1").arg(st.login)

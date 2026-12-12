@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QVector>
 
+class QNetworkAccessManager;
 class QProcess;
 
 struct Device {
@@ -41,8 +42,11 @@ public:
 
     TailnetState refresh();
 
-    // 用内置的服务器与密钥静默接入，失败自动重试，无需用户操作
-    void login();
+    // 登录账号服务并接入。账号不存在时该账号服务侧自动完成注册。
+    void login(const QString &user, const QString &password);
+
+signals:
+    void loginFinished(bool ok, const QString &error);
 
 private:
     QByteArray statusJson();
@@ -52,15 +56,23 @@ private:
     static QString dedicatedSocket();
     QString statePath() const;
     QStringList cliArgs(const QStringList &args) const;
+    void authRequest(const QString &path, const QByteArray &body,
+                     const std::function<void(int code, const QByteArray &reply)> &onDone);
+    void tryLogin(const QString &user, const QString &password);
+    void registerAccount(const QString &user, const QString &password);
+    void runUp(const QString &server, const QString &authkey);
 
     QString m_cli;
     QString m_daemon;
     QString m_error;
     QString m_loginOutput;
+    QString m_pendingUser;
+    QString m_pendingPassword;
     bool m_bundled = false;
     bool m_probed = false;
-    qint64 m_lastLogin = 0;
+    bool m_loggingIn = false;
     QHash<QString, qint64> m_poked;
+    QNetworkAccessManager *m_auth = nullptr;
     QProcess *m_daemonProc = nullptr;
     QProcess *m_loginProc = nullptr;
 };

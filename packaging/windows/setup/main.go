@@ -20,8 +20,6 @@ var payload []byte
 
 const (
 	appName   = "RemoteDesk"
-	loginURL  = "https://your-server.example.com:8443"
-	authKey   = "REDACTED_AUTHKEY"
 	uninstKey = `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RemoteDesk`
 )
 
@@ -211,11 +209,14 @@ func install() {
 
 	// 网络层：注册为系统服务，开机自启
 	tailscaled := filepath.Join(dest, "bin", "tailscaled.exe")
+<<<<<<< Updated upstream
 	tailscale := filepath.Join(dest, "bin", "tailscale.exe")
 	// 跑着的还是挪开前的旧进程，先停掉，下面重新注册启动
 	if strings.Contains(run("sc", "qc", "Tailscale"), dest) {
 		run("sc", "stop", "Tailscale")
 	}
+=======
+>>>>>>> Stashed changes
 	run(tailscaled, "install-system-daemon")
 	// 固定 UDP 端口，随机端口打洞基本必然失败只能靠中继
 	run("sc", "config", "Tailscale", "binPath=", `"`+tailscaled+`" --port=41641`)
@@ -237,10 +238,8 @@ func install() {
 		"dir=in", "action=allow", "protocol=UDP", "localport=47998-48010",
 		"enable=yes", "profile=any")
 	run("sc", "start", "Tailscale")
-	time.Sleep(3 * time.Second)
-	host, _ := os.Hostname()
-	run(tailscale, "up", "--login-server="+loginURL, "--authkey="+authKey,
-		"--hostname="+host, "--accept-dns=false", "--accept-routes=false", "--timeout=30s")
+	// 首次注册不在这里发生——用户在程序里登录账号时完成，安装包不含任何密钥。
+	// tailscaled.state 落盘后，之后开机由 tailscaled 服务自动恢复在线，无需登录。
 
 	// 被控端配置目录放开给普通用户
 	confDir := filepath.Join(programData(), "Sunshine")

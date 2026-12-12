@@ -8,10 +8,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProcess>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QThread>
+#include <QUrl>
+
+#include <functional>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -28,9 +35,8 @@ QString exeSuffix()
 #endif
 }
 
-// 自建控制面与预授权密钥：随包固定，用户端不需要登录
+// 控制面与账号服务地址。节点身份本身落盘在各机器上，这里只是入口 URL，不算凭据。
 const char *kLoginServer = "https://your-server.example.com:8443";
-const char *kAuthKey = "REDACTED_AUTHKEY";
 
 QString loginServer()
 {
@@ -38,10 +44,11 @@ QString loginServer()
     return v.isEmpty() ? QString::fromLatin1(kLoginServer) : v;
 }
 
-QString authKey()
+// 账号服务入口；仅调试时可用 RD_AUTHKEY/RD_LOGIN_SERVER 绕过登录流程，不进安装包
+QString authdUrl()
 {
-    const QString v = qEnvironmentVariable("RD_AUTHKEY");
-    return v.isEmpty() ? QString::fromLatin1(kAuthKey) : v;
+    const QString v = qEnvironmentVariable("RD_AUTHD");
+    return v.isEmpty() ? QString::fromLatin1(kLoginServer) : v;
 }
 
 } // namespace
@@ -82,6 +89,7 @@ Tailnet::Tailnet(QObject *parent)
     : QObject(parent)
     , m_cli(findTool(QStringLiteral("tailscale")))
     , m_daemon(findTool(QStringLiteral("tailscaled")))
+    , m_auth(new QNetworkAccessManager(this))
 {
 }
 
@@ -219,10 +227,6 @@ TailnetState Tailnet::refresh()
     st.backend = root.value(QStringLiteral("BackendState")).toString();
     st.authUrl = root.value(QStringLiteral("AuthURL")).toString();
 
-    // 未登录就自动用内置密钥注册，用户不用做任何事
-    if (st.backend == QStringLiteral("NeedsLogin") || st.backend == QStringLiteral("Stopped"))
-        login();
-
     const QJsonObject self = root.value(QStringLiteral("Self")).toObject();
     st.selfHost = self.value(QStringLiteral("HostName")).toString();
     const QJsonArray selfIps = self.value(QStringLiteral("TailscaleIPs")).toArray();
@@ -264,21 +268,113 @@ void Tailnet::pokeDirect(const QString &ip)
                                            QStringLiteral("1"), ip}));
 }
 
-void Tailnet::login()
+void Tailnet::login(const QString &user, const QString &password)
 {
-    if (m_loginProc || m_cli.isEmpty())
+    if (m_loggingIn)
         return;
 
-    // 失败后 60 秒内不再重试，避免每轮刷新都拉起进程
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (now - m_lastLogin < 60000)
+    // 调试通道：设置了 RD_AUTHKEY 就跳过账号服务，直接用该密钥接入
+    const QString debugKey = qEnvironmentVariable("RD_AUTHKEY");
+    if (!debugKey.isEmpty()) {
+        runUp(loginServer(), debugKey);
         return;
-    m_lastLogin = now;
+    }
+
+    m_loggingIn = true;
+    m_pendingUser = user.toLower().trimmed();
+    m_pendingPassword = password;
+    tryLogin(m_pendingUser, m_pendingPassword);
+}
+
+void Tailnet::authRequest(const QString &path, const QByteArray &body,
+                          const std::function<void(int, const QByteArray &)> &onDone)
+{
+    QNetworkRequest req(QUrl(authdUrl() + QStringLiteral("/authd/v1") + path));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_auth->post(req, body);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, onDone] {
+        reply->deleteLater();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        onDone(code, reply->readAll());
+    });
+}
+
+void Tailnet::tryLogin(const QString &user, const QString &password)
+{
+    QJsonObject body;
+    body.insert(QStringLiteral("username"), user);
+    body.insert(QStringLiteral("password"), password);
+    authRequest(QStringLiteral("/login"),
+                QJsonDocument(body).toJson(QJsonDocument::Compact),
+                [this, user, password](int code, const QByteArray &data) {
+        if (code == 200) {
+            const QJsonObject obj = QJsonDocument::fromJson(data).object();
+            const QString server = obj.value(QStringLiteral("server")).toString();
+            const QString key = obj.value(QStringLiteral("authkey")).toString();
+            if (server.isEmpty() || key.isEmpty()) {
+                m_loggingIn = false;
+                emit loginFinished(false, QStringLiteral("账号服务返回数据不完整"));
+                return;
+            }
+            QSettings settings;
+            settings.setValue(QStringLiteral("account/username"), user);
+            runUp(server, key);
+            return;
+        }
+        if (code == 401) {
+            // 账号不存在或密码错误：先走注册，注册提示已存在则确实是密码错
+            registerAccount(user, password);
+            return;
+        }
+        m_loggingIn = false;
+        const QJsonObject obj = QJsonDocument::fromJson(data).object();
+        QString msg = obj.value(QStringLiteral("error")).toString();
+        emit loginFinished(false,
+                           msg.isEmpty() ? QStringLiteral("登录失败（HTTP %1）").arg(code) : msg);
+    });
+}
+
+void Tailnet::registerAccount(const QString &user, const QString &password)
+{
+    QJsonObject body;
+    body.insert(QStringLiteral("username"), user);
+    body.insert(QStringLiteral("password"), password);
+    authRequest(QStringLiteral("/register"),
+                QJsonDocument(body).toJson(QJsonDocument::Compact),
+                [this, user, password](int code, const QByteArray &data) {
+        if (code == 409) {
+            // 账号已存在 → 之前那次 401 就是密码错了
+            m_loggingIn = false;
+            emit loginFinished(false, QStringLiteral("账号或密码错误"));
+            return;
+        }
+        if (code != 200) {
+            m_loggingIn = false;
+            const QJsonObject obj = QJsonDocument::fromJson(data).object();
+            QString msg = obj.value(QStringLiteral("error")).toString();
+            emit loginFinished(false,
+                               msg.isEmpty() ? QStringLiteral("注册失败（HTTP %1）").arg(code) : msg);
+            return;
+        }
+        // 注册成功，即完成注册的这一步，继续登录
+        tryLogin(user, password);
+    });
+}
+
+void Tailnet::runUp(const QString &server, const QString &authkey)
+{
+    if (m_loginProc || m_cli.isEmpty()) {
+        m_loggingIn = false;
+        if (m_cli.isEmpty())
+            emit loginFinished(false, QStringLiteral("缺少 tailscale 组件"));
+        return;
+    }
 
     const QStringList args = cliArgs({
         QStringLiteral("up"),
-        QStringLiteral("--login-server=") + loginServer(),
-        QStringLiteral("--authkey=") + authKey(),
+        QStringLiteral("--login-server=") + server,
+        QStringLiteral("--authkey=") + authkey,
         QStringLiteral("--hostname=") + QSysInfo::machineHostName(),
         QStringLiteral("--accept-dns=false"),
         QStringLiteral("--accept-routes=false"),
@@ -292,11 +388,15 @@ void Tailnet::login()
     connect(m_loginProc, &QProcess::readyRead, this,
             [this] { m_loginOutput += QString::fromUtf8(m_loginProc->readAll()); });
     connect(m_loginProc, &QProcess::finished, this, [this](int code) {
-        if (code != 0)
+        const bool ok = code == 0;
+        if (!ok)
             qWarning().noquote() << "接入失败:" << m_loginOutput.trimmed();
         m_loginProc->deleteLater();
         m_loginProc = nullptr;
+        m_loggingIn = false;
+        emit loginFinished(ok, ok ? QString()
+                                  : QStringLiteral("接入失败:%1").arg(m_loginOutput.trimmed()));
     });
     m_loginProc->start();
-    qWarning().noquote() << "静默接入:" << loginServer();
+    qWarning().noquote() << "接入控制面:" << server << "账号" << m_pendingUser;
 }

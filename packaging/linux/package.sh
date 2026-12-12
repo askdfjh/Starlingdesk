@@ -123,8 +123,9 @@ Requires=remotedesk-tailscaled.service
 
 [Service]
 Type=oneshot
-# 首次开机自动注册（内置密钥），之后每次启动是空操作
-ExecStart=/bin/sh -c '/opt/remotedesk/bin/tailscale --socket=/run/remotedesk/tailscaled.sock up --login-server=https://your-server.example.com:8443 --authkey=REDACTED_AUTHKEY --hostname=$(hostname -s) --accept-dns=false --accept-routes=false --timeout=30s || true'
+# 无人值守：节点身份落盘后，开机静默重连，不需要任何凭据。
+# 首次注册不在这里发生——用户在程序里登录账号时完成，安装包不含任何密钥。
+ExecStart=/bin/sh -c '[ -s /var/lib/remotedesk/tailscaled.state ] && /opt/remotedesk/bin/tailscale --socket=/run/remotedesk/tailscaled.sock up --login-server=https://your-server.example.com:8443 --hostname=$(hostname -s) --accept-dns=false --accept-routes=false --timeout=30s || true'
 RemainAfterExit=yes
 
 [Install]
