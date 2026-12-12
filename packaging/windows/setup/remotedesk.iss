@@ -1,0 +1,196 @@
+; RemoteDesk Windows 安装器（Inno Setup 6.3+）
+; 交互式向导：欢迎页 → 目录选择 → 进度 → 完成，用户全程可见。
+; 产物：dist\win\RemoteDesk-Setup.exe
+; 构建：先运行 build-win.sh 组装 dist\win\RemoteDesk\ 载荷，再执行
+;       iscc packaging/windows/setup/remotedesk.iss  （Windows 上）
+;
+; 前置载荷（由 build-win.sh 产出，本脚本直接引用，不再打 payload.zip）：
+;   dist\win\RemoteDesk\RemoteDesk.exe + Qt DLL + 运行库 + Qt 插件
+;   dist\win\RemoteDesk\bin\tailscale*.exe + wintun.dll
+;   dist\win\RemoteDesk\bin\sunshine\  bin\moonlight\
+
+#define MyAppName "RemoteDesk"
+#define MyAppVersion "1.0.0"
+#define MyAppExeName "RemoteDesk.exe"
+; 仓库根目录（本文件在 packaging/windows/setup/ 下）
+#define ROOT "..\..\.."
+
+[Setup]
+AppId={{7A3E9C51-2D46-4B08-9F1E-A5C80D72B314}}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppName}
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+; 用户可在向导里自行修改安装目录（不再锁死）
+ArchitecturesInstallIn64BitMode=x64compatible
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=admin
+OutputDir={#ROOT}dist\win
+OutputBaseFilename=RemoteDesk-Setup
+UninstallDisplayName={#MyAppName}
+UninstallDisplayIcon={app}\remotedesk.ico
+
+[Languages]
+; 中文界面；若 ISCC 报找不到该文件，改成 Default.isl
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; \
+    GroupDescription: "附加任务："
+
+[Files]
+; 安装前若文件被占用会提示关闭（CloseApplications 默认开启）
+Source: "{#ROOT}dist\win\RemoteDesk\*"; DestDir: "{app}"; \
+    Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Dirs]
+; Sunshine 配置与 RemoteDesk 数据目录放开给普通用户
+Name: "{commonappdata}\RemoteDesk"; Permissions: users-modify
+Name: "{commonappdata}\Sunshine"; Permissions: users-modify
+
+[Icons]
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; \
+    Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; \
+    Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\bin\tailscaled.exe"; Parameters: "uninstall-system-daemon"; \
+    Flags: runhidden; RunOnceId: "DelSvc"
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-Tailscaled"; \
+    Flags: runhidden; RunOnceId: "DelFw1"
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-Sunshine"; \
+    Flags: runhidden; RunOnceId: "DelFw2"
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-RemoteDesk"; \
+    Flags: runhidden; RunOnceId: "DelFw3"
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-Ports-TCP"; \
+    Flags: runhidden; RunOnceId: "DelFw4"
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-Ports-UDP"; \
+    Flags: runhidden; RunOnceId: "DelFw5"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{commonappdata}\RemoteDesk"
+Type: filesandordirs; Name: "{commonappdata}\Sunshine"
+
+[Code]
+const
+  ServiceName = 'Tailscale';
+
+// 执行命令，隐藏窗口，等待结束。返回退出码（失败返回 -1）
+function RunHidden(const Exe, Params: string): Integer;
+var
+  R: Integer;
+begin
+  Result := -1;
+  if Exec(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, R) then
+    Result := R;
+end;
+
+// 生成随机口令（Sunshine Web UI 用，随安装随机，不再写死）
+function RandomToken(Len: Integer): string;
+var
+  Charset: string;
+  I, K: Integer;
+begin
+  Charset := 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  Randomize();
+  SetLength(Result, Len);
+  for I := 1 to Len do
+  begin
+    K := Random(Length(Charset)) + 1;
+    Result[I] := Charset[K];
+  end;
+end;
+
+// 服务存在且指向我们的目录时停掉它；返回是否为我们旧安装的服务
+function StopOurService: Boolean;
+var
+  TmpFile, Buf: string;
+  Cmd, AppDir: string;
+  R: Integer;
+begin
+  Result := False;
+  AppDir := ExpandConstant('{app}');
+  TmpFile := ExpandConstant('{tmp}\rd-svc.txt');
+  Cmd := '/C sc qc ' + ServiceName + ' > "' + TmpFile + '" 2>&1';
+  Exec(ExpandConstant('{cmd}'), Cmd, '', SW_HIDE, ewWaitUntilTerminated, R);
+  if LoadStringFromFile(TmpFile, Buf) then
+  begin
+    // sc qc 输出是 GBK，但路径比较只看 ASCII 片段
+    Result := (Pos(Uppercase(AppDir), Uppercase(Buf)) > 0);
+    if Result then
+      RunHidden('sc.exe', 'stop ' + ServiceName);
+    DeleteFile(TmpFile);
+  end;
+end;
+
+// 等服务真停下来（sc query 出现 STOPPED），最多 10 秒
+procedure WaitForServiceStop;
+var
+  TmpFile, Buf, Cmd: string;
+  R, I: Integer;
+begin
+  TmpFile := ExpandConstant('{tmp}\rd-svc.txt');
+  for I := 1 to 10 do
+  begin
+    Cmd := '/C sc query ' + ServiceName + ' > "' + TmpFile + '" 2>&1';
+    Exec(ExpandConstant('{cmd}'), Cmd, '', SW_HIDE, ewWaitUntilTerminated, R);
+    if LoadStringFromFile(TmpFile, Buf) and (Pos('STOPPED', Buf) > 0) then
+      Break;
+    Sleep(1000);
+  end;
+  DeleteFile(TmpFile);
+end;
+
+// 安装前：关掉旧实例与服务，避免文件被锁
+function PrepareToInstall(var NeedsRestart: Boolean): string;
+begin
+  Result := '';
+  RunHidden('taskkill.exe', '/IM RemoteDesk.exe /F');
+  RunHidden('taskkill.exe', '/IM sunshine.exe /F');
+  StopOurService();
+  WaitForServiceStop();
+  Sleep(500);
+end;
+
+// 安装完成：服务注册、端口固定、防火墙放行、Sunshine 随机凭据
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  App, Tailscaled, Sunshine, CredsFile, Pass: string;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+
+  App := ExpandConstant('{app}');
+  Tailscaled := App + '\bin\tailscaled.exe';
+  Sunshine := App + '\bin\sunshine\sunshine.exe';
+
+  // 网络层注册为系统服务（服务已存在时该命令会失败，忽略即可）
+  RunHidden(Tailscaled, 'install-system-daemon');
+  // 固定 UDP 41641：随机端口打洞基本必然失败只能靠中继
+  RunHidden('sc.exe', 'config ' + ServiceName + ' binPath= "' + Tailscaled + '" --port=41641');
+  RunHidden('sc.exe', 'start ' + ServiceName);
+
+  // 防火墙：可执行程序 + 被控端口段（TCP 47984-48010 / UDP 47998-48000）
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=RemoteDesk-Tailscaled');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=RemoteDesk-Sunshine');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=RemoteDesk-RemoteDesk');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Tailscaled dir=in action=allow program="' + Tailscaled + '" enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Sunshine dir=in action=allow program="' + Sunshine + '" enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-RemoteDesk dir=in action=allow program="' + App + '\RemoteDesk.exe" enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Ports-TCP dir=in action=allow protocol=TCP localport=47984-48010 enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Ports-UDP dir=in action=allow protocol=UDP localport=47998-48010 enable=yes profile=any');
+
+  // Sunshine Web UI 凭据：每次安装随机生成，落盘到数据目录（users 可读）
+  Pass := RandomToken(20);
+  CredsFile := ExpandConstant('{commonappdata}') + '\RemoteDesk\sunshine-creds.txt';
+  SaveStringToFile(CredsFile, '用户名: remotedesk' + #13#10 + '口令: ' + Pass + #13#10, False);
+  RunHidden(Sunshine, '--creds remotedesk ' + Pass);
+end;

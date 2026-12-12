@@ -146,18 +146,27 @@ if exist "%LOCALAPPDATA%\RemoteDesk\remotedesk.log" (
 )
 CMD
 
-log "生成载荷"
-( cd "$OUT" && rm -f "$ROOT/dist/win/payload.zip" && zip -q -r "$ROOT/dist/win/payload.zip" . )
-install -m644 "$ROOT/dist/win/payload.zip" "$ROOT/packaging/windows/setup/payload.zip"
-
-log "生成安装程序"
-if [ ! -x "$HOME/go/bin/rsrc" ]; then
-    GOPROXY="${GOPROXY:-https://goproxy.cn,direct}" go install github.com/akavel/rsrc@latest
+log "生成安装程序（Inno Setup 向导，交互式安装）"
+# 载荷目录 dist/win/RemoteDesk/ 已就绪，remotedesk.iss 直接引用它。
+# ISCC 在 Windows 上运行；本机装了 wine 的 Inno 时也可以：
+ISCC_BIN="${ISCC_BIN:-}"
+if [ -z "$ISCC_BIN" ]; then
+    ISCC_BIN="$(command -v iscc 2>/dev/null || true)"
 fi
-( cd "$ROOT/packaging/windows/setup"
-  "$HOME/go/bin/rsrc" -manifest setup.manifest -ico "$ROOT/packaging/windows/remotedesk.ico" -o rsrc.syso
-  GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w -H windowsgui' \
-      -o "$ROOT/dist/win/RemoteDesk-Setup.exe" . )
+if [ -z "$ISCC_BIN" ] && command -v wine >/dev/null 2>&1; then
+    for d in "$HOME/.wine/drive_c/Program Files (x86)/Inno Setup 6" \
+             "$HOME/.wine/drive_c/Program Files/Inno Setup 6"; do
+        [ -f "$d/ISCC.exe" ] && ISCC_BIN="wine $d/ISCC.exe" && break
+    done
+fi
+if [ -n "$ISCC_BIN" ]; then
+    ( cd "$ROOT" && $ISCC_BIN packaging/windows/setup/remotedesk.iss ) \
+        || { echo "ISCC 编译失败"; exit 1; }
+else
+    echo "未找到 iscc（Inno Setup 6.3+）。请把载荷目录 dist/win/RemoteDesk 拷到 Windows 机器后执行："
+    echo "  iscc packaging\\windows\\setup\\remotedesk.iss"
+    echo "产物：dist\\win\\RemoteDesk-Setup.exe"
+fi
 
 log "完成"
 du -sh "$OUT"
