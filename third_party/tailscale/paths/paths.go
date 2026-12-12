@@ -54,7 +54,7 @@ func WindowsDevTailscaledSocket() string {
 // or the empty string if there's no reasonable default.
 func DefaultTailscaledSocket() string {
 	if runtime.GOOS == "windows" {
-		return WindowsProtectedPipePrefix + `Tailscale\tailscaled`
+		return WindowsProtectedPipePrefix + `Starling\tailscaled`
 	}
 	if runtime.GOOS == "darwin" {
 		return "/var/run/tailscaled.socket"

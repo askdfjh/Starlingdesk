@@ -81,7 +81,11 @@ Type: filesandordirs; Name: "{commonappdata}\Sunshine"
 
 [Code]
 const
-  ServiceName = 'Tailscale';
+  // 网络层服务名（third_party/tailscale 已改品牌为 Starling，
+  // 与上游 tailscaled_windows.go 的 serviceName 常量保持一致）
+  ServiceName = 'Starling';
+  // 旧版安装器注册的服务名（升级场景需清理）
+  LegacyServiceName = 'Tailscale';
 
 // ===== 冲突检测：已安装的官方 Tailscale / Sunshine 与本产品撞服务名/撞端口 =====
 
@@ -155,8 +159,9 @@ begin
   end;
 end;
 
-// 服务存在且指向我们的目录时停掉它；返回是否为我们旧安装的服务
-function StopOurService: Boolean;
+// 服务存在且 binPath 指向我们的安装目录时停掉并删除；返回是否为我们的旧服务
+// 只认 binPath 归属，不会误删同名的官方 Tailscale 服务
+function StopOurService(const AName: string): Boolean;
 var
   TmpFile, Buf: string;
   Cmd, AppDir: string;
@@ -165,20 +170,23 @@ begin
   Result := False;
   AppDir := ExpandConstant('{app}');
   TmpFile := ExpandConstant('{tmp}\rd-svc.txt');
-  Cmd := '/C sc qc ' + ServiceName + ' > "' + TmpFile + '" 2>&1';
+  Cmd := '/C sc qc ' + AName + ' > "' + TmpFile + '" 2>&1';
   Exec(ExpandConstant('{cmd}'), Cmd, '', SW_HIDE, ewWaitUntilTerminated, R);
   if LoadStringFromFile(TmpFile, Buf) then
   begin
     // sc qc 输出是 GBK，但路径比较只看 ASCII 片段
-    Result := (Pos(Uppercase(AppDir), Uppercase(Buf)) > 0);
-    if Result then
-      RunHidden('sc.exe', 'stop ' + ServiceName);
+    if Pos(Uppercase(AppDir), Uppercase(Buf)) > 0 then
+    begin
+      Result := True;
+      RunHidden('sc.exe', 'stop ' + AName);
+      RunHidden('sc.exe', 'delete ' + AName);
+    end;
     DeleteFile(TmpFile);
   end;
 end;
 
-// 等服务真停下来（sc query 出现 STOPPED），最多 10 秒
-procedure WaitForServiceStop;
+// 等服务真停下来（sc query 出现 STOPPED 或消失），最多 10 秒
+procedure WaitForServiceStop(const AName: string);
 var
   TmpFile, Buf, Cmd: string;
   R, I: Integer;
@@ -186,9 +194,11 @@ begin
   TmpFile := ExpandConstant('{tmp}\rd-svc.txt');
   for I := 1 to 10 do
   begin
-    Cmd := '/C sc query ' + ServiceName + ' > "' + TmpFile + '" 2>&1';
+    Cmd := '/C sc query ' + AName + ' > "' + TmpFile + '" 2>&1';
     Exec(ExpandConstant('{cmd}'), Cmd, '', SW_HIDE, ewWaitUntilTerminated, R);
-    if LoadStringFromFile(TmpFile, Buf) and (Pos('STOPPED', Buf) > 0) then
+    // 服务不存在（sc query 报 1060）也算停了
+    if LoadStringFromFile(TmpFile, Buf) and
+       ((Pos('STOPPED', Buf) > 0) or (Pos('1060', Buf) > 0)) then
       Break;
     Sleep(1000);
   end;
@@ -201,8 +211,11 @@ begin
   Result := '';
   RunHidden('taskkill.exe', '/IM RemoteDesk.exe /F');
   RunHidden('taskkill.exe', '/IM sunshine.exe /F');
-  StopOurService();
-  WaitForServiceStop();
+  // 旧版（Go 安装器时代）服务名是 Tailscale；当前是 Starling。只清指向我们目录的
+  if StopOurService(LegacyServiceName) then
+    WaitForServiceStop(LegacyServiceName);
+  if StopOurService(ServiceName) then
+    WaitForServiceStop(ServiceName);
   Sleep(500);
 end;
 

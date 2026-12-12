@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	regBase       = `SOFTWARE\Tailscale IPN`
+	regBase       = `SOFTWARE\Starling`
 	regPolicyBase = `SOFTWARE\Policies\Tailscale`
 )
 

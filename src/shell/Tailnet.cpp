@@ -96,7 +96,7 @@ Tailnet::Tailnet(QObject *parent)
 QString Tailnet::socketPath() const
 {
 #ifdef Q_OS_WIN
-    return QStringLiteral("\\\\.\\pipe\\remotedesk");
+    return QStringLiteral("\\\\.\\pipe\\starling");
 #else
     return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
         + QStringLiteral("/tailscaled.sock");

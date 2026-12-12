@@ -146,6 +146,46 @@ if exist "%LOCALAPPDATA%\RemoteDesk\remotedesk.log" (
 )
 CMD
 
+log "生成第三方声明"
+{
+    echo "THIRD-PARTY-NOTICES"
+    echo "==================="
+    echo
+    echo "本安装包包含以下第三方组件，版权归各自作者所有："
+    echo
+    echo "1. Tailscale (tailscaled / tailscale CLI，已按本产品品牌化修改)"
+    echo "   Copyright (c) 2020 Tailscale Inc & contributors. BSD 3-Clause License."
+    echo "   修改后源码与上游一致，见本仓库 third_party/tailscale（含 PATCHES.md）。"
+    echo
+    echo "2. Sunshine"
+    echo "   GNU GPL v3。对应源码：本仓库 third_party/sunshine。"
+    echo
+    echo "3. Moonlight"
+    echo "   GNU GPL v3。对应源码：本仓库 third_party/moonlight-qt。"
+    echo
+    echo "4. Wintun (wintun.dll)"
+    echo "   Copyright WireGuard LLC。随包分发依据其预编译许可的 API 使用例外条款，"
+    echo "   许可文本见随包 Wintun-License.txt。"
+    echo
+    echo "=================== 1. Tailscale (BSD 3-Clause) ==================="
+    echo
+    cat "$ROOT/third_party/tailscale/LICENSE"
+    echo
+    echo "=================== 2. Sunshine (GPL v3) ==================="
+    echo
+    cat "$ROOT/third_party/sunshine/LICENSE"
+    echo
+    echo "=================== 3. Moonlight (GPL v3) ==================="
+    echo
+    cat "$ROOT/third_party/moonlight-qt/LICENSE"
+} > "$OUT/THIRD-PARTY-NOTICES"
+python3 - "$ROOT/.deps/win/wintun.zip" "$OUT/Wintun-License.txt" <<'PY'
+import sys, zipfile
+data = zipfile.ZipFile(sys.argv[1]).read("wintun/LICENSE.txt")
+open(sys.argv[2], "wb").write(data)
+PY
+[ -f "$OUT/Wintun-License.txt" ] || { echo "Wintun-License.txt 生成失败"; exit 1; }
+
 log "生成安装程序（Inno Setup 向导，交互式安装）"
 # 载荷目录 dist/win/RemoteDesk/ 已就绪，remotedesk.iss 直接引用它。
 # ISCC 在 Windows 上运行；本机装了 wine 的 Inno 时也可以：

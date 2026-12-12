@@ -33,7 +33,7 @@ var syspolicyFile string
 func defaultSyspolicyFile() string {
 	if runtime.GOOS == "windows" {
 		if pd := os.Getenv("ProgramData"); pd != "" {
-			return filepath.Join(pd, "Tailscale", "syspolicy.json")
+			return filepath.Join(pd, "Starling", "syspolicy.json")
 		}
 		return ""
 	}
