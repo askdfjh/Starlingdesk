@@ -7,7 +7,8 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
-add_executable(remotedesk
+# WIN32：GUI 子系统（-mwindows），双击运行不弹控制台黑框
+add_executable(remotedesk WIN32
     main.cpp
     MainWindow.cpp
     MainWindow.h

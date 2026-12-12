@@ -11,6 +11,22 @@
 
 #include <cstdio>
 
+#ifdef Q_OS_WIN
+// GUI 子系统入口（-mwindows）。自己提供 WinMain 而不是链 Qt6EntryPoint，
+// 后者在新版 mingw 下会带出 __imp___argc 未解引用问题。
+#include <windows.h>
+extern "C" {
+extern int __argc;
+extern char **__argv;
+}
+// Qt 会把用户入口 main 重命名为 qMain，由平台入口层转发
+extern int qMain(int argc, char **argv);
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
+{
+    return qMain(__argc, __argv);
+}
+#endif
+
 namespace {
 
 // 崩在窗口出现之前也能留下证据：日志写文件，同时打到 stderr
