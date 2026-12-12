@@ -183,7 +183,16 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload || true
     systemctl enable remotedesk-tailscaled.service || true
     systemctl restart remotedesk-tailscaled.service || true
-    # 用内置密钥自动接入，桌面程序只读状态，全程不需要用户操作
+    # 桌面用户登录后要跑 tailscale up，改 pref 需要 operator 身份；
+    # 装的时候就知道是谁装的，这里一次设好，之后 GUI 登录全程免提权
+    if [ -n "$SUDO_USER" ]; then
+        i=0
+        while [ $i -lt 10 ] && [ ! -S /run/remotedesk/tailscaled.sock ]; do
+            sleep 0.5; i=$((i+1))
+        done
+        /opt/remotedesk/bin/tailscale --socket=/run/remotedesk/tailscaled.sock \
+            set --operator="$SUDO_USER" 2>/dev/null || true
+    fi
     systemctl enable remotedesk-netup.service || true
     systemctl start remotedesk-netup.service || true
     # 补主机路由，否则和官方 Tailscale 共存时数据面会被清掉

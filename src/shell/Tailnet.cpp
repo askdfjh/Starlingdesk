@@ -364,6 +364,8 @@ void Tailnet::registerAccount(const QString &user, const QString &password)
 
 void Tailnet::runUp(const QString &server, const QString &authkey)
 {
+    m_pendingServer = server;
+    m_pendingKey = authkey;
     if (m_loginProc || m_cli.isEmpty()) {
         m_loggingIn = false;
         if (m_cli.isEmpty())
@@ -393,6 +395,15 @@ void Tailnet::runUp(const QString &server, const QString &authkey)
             qWarning().noquote() << "接入失败:" << m_loginOutput.trimmed();
         m_loginProc->deleteLater();
         m_loginProc = nullptr;
+#ifndef Q_OS_WIN
+        if (!ok && !m_operatorRetried
+            && m_loginOutput.contains(QStringLiteral("Access denied"))) {
+            // root 守护进程只放行 operator 改 pref；授权一次后重试
+            m_operatorRetried = true;
+            grantOperatorThen([this] { runUp(m_pendingServer, m_pendingKey); });
+            return;
+        }
+#endif
         m_loggingIn = false;
         emit loginFinished(ok, ok ? QString()
                                   : QStringLiteral("接入失败:%1").arg(m_loginOutput.trimmed()));
@@ -400,3 +411,31 @@ void Tailnet::runUp(const QString &server, const QString &authkey)
     m_loginProc->start();
     qWarning().noquote() << "接入控制面:" << server << "账号" << m_pendingUser;
 }
+
+#ifndef Q_OS_WIN
+void Tailnet::grantOperatorThen(std::function<void()> then)
+{
+    if (m_cli.isEmpty()) {
+        m_loggingIn = false;
+        emit loginFinished(false, QStringLiteral("缺少 tailscale 组件"));
+        return;
+    }
+    const QString user = QString::fromLocal8Bit(qgetenv("USER"));
+    QProcess *proc = new QProcess(this);
+    proc->setProgram(QStringLiteral("pkexec"));
+    proc->setArguments(cliArgs({QStringLiteral("set"), QStringLiteral("--operator=") + user}));
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::finished, this, [this, proc, then](int code) {
+        proc->deleteLater();
+        if (code == 0) {
+            then();
+        } else {
+            m_loggingIn = false;
+            emit loginFinished(false,
+                               QStringLiteral("需要授权：请在弹出的窗口确认，或将本机账号设为"
+                                              " tailscale operator 后重试"));
+        }
+    });
+    proc->start();
+}
+#endif

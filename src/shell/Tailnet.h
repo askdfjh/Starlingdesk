@@ -61,6 +61,11 @@ private:
     void tryLogin(const QString &user, const QString &password);
     void registerAccount(const QString &user, const QString &password);
     void runUp(const QString &server, const QString &authkey);
+#ifndef Q_OS_WIN
+    // root 守护进程改 pref 需要 operator；deb 的 postinst 通常已设好，
+    // 这里兜底：pkexec 授权设置一次后重试
+    void grantOperatorThen(std::function<void()> then);
+#endif
 
     QString m_cli;
     QString m_daemon;
@@ -68,9 +73,12 @@ private:
     QString m_loginOutput;
     QString m_pendingUser;
     QString m_pendingPassword;
+    QString m_pendingServer;
+    QString m_pendingKey;
     bool m_bundled = false;
     bool m_probed = false;
     bool m_loggingIn = false;
+    bool m_operatorRetried = false;
     QHash<QString, qint64> m_poked;
     QNetworkAccessManager *m_auth = nullptr;
     QProcess *m_daemonProc = nullptr;
