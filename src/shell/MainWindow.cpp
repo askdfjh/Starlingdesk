@@ -183,8 +183,9 @@ void MainWindow::onLoginClicked()
 
 void MainWindow::showDevicePage()
 {
-    if (m_pages->currentWidget() != m_pages->widget(1))
-        m_pages->setCurrentIndex(1);
+    // 页 0 是设备列表，页 1 是登录页
+    if (m_pages->currentIndex() != 0)
+        m_pages->setCurrentIndex(0);
 }
 
 void MainWindow::setStatus(const QString &text)
