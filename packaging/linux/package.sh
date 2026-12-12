@@ -103,9 +103,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/remotedesk/bin/tailscaled --state=/var/lib/remotedesk/tailscaled.state --port=41641
+ExecStart=/opt/remotedesk/bin/tailscaled --state=/var/lib/remotedesk/tailscaled.state --socket=/run/remotedesk/tailscaled.sock --port=41641
 # 桌面程序以普通用户身份连这个套接字，所以放开本地权限
-ExecStartPost=/bin/sh -c 'chmod 0666 /run/tailscale/tailscaled.sock 2>/dev/null || true'
+ExecStartPost=/bin/sh -c 'chmod 0666 /run/remotedesk/tailscaled.sock 2>/dev/null || true'
+RuntimeDirectory=remotedesk
 StateDirectory=remotedesk
 Restart=always
 RestartSec=3
@@ -123,7 +124,7 @@ Requires=remotedesk-tailscaled.service
 [Service]
 Type=oneshot
 # 首次开机自动注册（内置密钥），之后每次启动是空操作
-ExecStart=/bin/sh -c '/opt/remotedesk/bin/tailscale up --login-server=https://your-server.example.com:8443 --authkey=REDACTED_AUTHKEY --hostname=$(hostname -s) --accept-dns=false --accept-routes=false --timeout=30s || true'
+ExecStart=/bin/sh -c '/opt/remotedesk/bin/tailscale --socket=/run/remotedesk/tailscaled.sock up --login-server=https://your-server.example.com:8443 --authkey=REDACTED_AUTHKEY --hostname=$(hostname -s) --accept-dns=false --accept-routes=false --timeout=30s || true'
 RemainAfterExit=yes
 
 [Install]

@@ -101,11 +101,23 @@ QString Tailnet::statePath() const
         + QStringLiteral("/tailscaled.state");
 }
 
+QString Tailnet::dedicatedSocket()
+{
+#ifdef Q_OS_WIN
+    return {};
+#else
+    // deb 装的专用守护进程优先，避免和系统里官方 Tailscale 共用默认套接字
+    const QString s = QStringLiteral("/run/remotedesk/tailscaled.sock");
+    return QFileInfo::exists(s) ? s : QString();
+#endif
+}
+
 QStringList Tailnet::cliArgs(const QStringList &args) const
 {
     QStringList all;
-    if (m_bundled)
-        all << QStringLiteral("--socket=") + socketPath();
+    const QString sock = m_bundled ? socketPath() : dedicatedSocket();
+    if (!sock.isEmpty())
+        all << QStringLiteral("--socket=") + sock;
     all << args;
     return all;
 }
@@ -136,7 +148,9 @@ bool Tailnet::startDaemon()
     QStringList args;
     args << QStringLiteral("--tun=remotedesk0")
          << QStringLiteral("--state=") + statePath()
-         << QStringLiteral("--socket=") + socketPath();
+         << QStringLiteral("--socket=") + socketPath()
+         // 固定端口是直连的前提，随机端口会让打洞永远失败
+         << QStringLiteral("--port=41641");
 
     QString program = m_daemon;
 #ifndef Q_OS_WIN
@@ -178,9 +192,13 @@ TailnetState Tailnet::refresh()
     TailnetState st;
 
     if (!m_probed) {
-        // 系统已装的 tailscaled 可用就复用，否则走随包守护进程
-        const QByteArray json = statusJson();
-        m_bundled = !QJsonDocument::fromJson(json).isObject();
+        // 专用守护进程在就直接用它；否则系统里的 tailscaled 可用就复用，再不行起随包的
+        if (dedicatedSocket().isEmpty()) {
+            const QByteArray json = statusJson();
+            m_bundled = !QJsonDocument::fromJson(json).isObject();
+        } else {
+            m_bundled = false;
+        }
         m_probed = true;
     }
 

@@ -49,6 +49,7 @@ private:
     bool startDaemon();
     void pokeDirect(const QString &ip);
     QString socketPath() const;
+    static QString dedicatedSocket();
     QString statePath() const;
     QStringList cliArgs(const QStringList &args) const;
 
