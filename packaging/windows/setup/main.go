@@ -173,6 +173,11 @@ func install() {
 	os.MkdirAll(confDir, 0o755)
 	run("icacls", confDir, "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/C")
 	run(filepath.Join(dest, "bin", "sunshine", "sunshine.exe"), "--creds", "remotedesk", "remotedesk")
+	// 被控端要能从外部连进来，否则只有本机能用
+	run("netsh", "advfirewall", "firewall", "add", "rule", "name=RemoteDesk-Sunshine",
+		"dir=in", "action=allow",
+		"program="+filepath.Join(dest, "bin", "sunshine", "sunshine.exe"),
+		"enable=yes", "profile=any")
 
 	icon := filepath.Join(dest, "remotedesk.ico")
 	pub := os.Getenv("PUBLIC")
@@ -209,6 +214,7 @@ func uninstall() {
 	run(filepath.Join(dest, "bin", "tailscaled.exe"), "uninstall-system-daemon")
 	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-Tailscaled")
 	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-Tailscaled-Out")
+	run("netsh", "advfirewall", "firewall", "delete", "rule", "name=RemoteDesk-Sunshine")
 	pub := os.Getenv("PUBLIC")
 	if pub == "" {
 		pub = `C:\Users\Public`
