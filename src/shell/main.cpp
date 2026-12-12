@@ -1,6 +1,52 @@
 #include "MainWindow.h"
 
 #include <QApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QMutex>
+#include <QStandardPaths>
+#include <QSysInfo>
+#include <QTextStream>
+
+#include <cstdio>
+
+namespace {
+
+// 崩在窗口出现之前也能留下证据：日志写文件，同时打到 stderr
+void logToFile(QtMsgType type, const QMessageLogContext &, const QString &msg)
+{
+    static QMutex lock;
+    static QFile file;
+    QMutexLocker guard(&lock);
+
+    if (!file.isOpen()) {
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        QDir().mkpath(dir);
+        file.setFileName(dir + QStringLiteral("/remotedesk.log"));
+        file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+    }
+
+    const char *level = "info";
+    switch (type) {
+    case QtDebugMsg: level = "debug"; break;
+    case QtWarningMsg: level = "warn"; break;
+    case QtCriticalMsg: level = "error"; break;
+    case QtFatalMsg: level = "FATAL"; break;
+    default: break;
+    }
+
+    if (file.isOpen()) {
+        QTextStream out(&file);
+        out << QDateTime::currentDateTime().toString(Qt::ISODate) << ' ' << level << ' '
+            << msg << '\n';
+        out.flush();
+    }
+    std::fprintf(stderr, "[%s] %s\n", level, qPrintable(msg));
+    std::fflush(stderr);
+}
+
+} // namespace
 
 namespace {
 
@@ -64,11 +110,18 @@ QScrollArea {
 
 int main(int argc, char *argv[])
 {
+    QCoreApplication::setApplicationName(QStringLiteral("RemoteDesk"));
+    qInstallMessageHandler(logToFile);
+    qInfo().noquote() << "启动 RemoteDesk" << QSysInfo::prettyProductName();
+
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("RemoteDesk"));
     app.setStyleSheet(QString::fromUtf8(kQss));
+    qInfo().noquote() << "程序目录" << QCoreApplication::applicationDirPath() << "平台插件"
+                      << app.platformName() << "Qt" << qVersion();
 
     MainWindow window;
     window.show();
+    qInfo() << "主窗口已显示";
     return app.exec();
 }

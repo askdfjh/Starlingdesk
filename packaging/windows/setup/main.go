@@ -19,15 +19,16 @@ import (
 var payload []byte
 
 const (
-	appName    = "RemoteDesk"
-	loginURL   = "https://your-server.example.com:8443"
-	authKey    = "REDACTED_AUTHKEY"
-	uninstKey  = `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RemoteDesk`
+	appName   = "RemoteDesk"
+	loginURL  = "https://your-server.example.com:8443"
+	authKey   = "REDACTED_AUTHKEY"
+	uninstKey = `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RemoteDesk`
 )
 
 var (
 	user32      = syscall.NewLazyDLL("user32.dll")
 	messageBoxW = user32.NewProc("MessageBoxW")
+	logFile     *os.File
 )
 
 func msg(title, text string, flags uint) {
@@ -36,9 +37,34 @@ func msg(title, text string, flags uint) {
 	messageBoxW.Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)), uintptr(flags))
 }
 
+func logf(format string, a ...any) {
+	line := fmt.Sprintf(format, a...)
+	if logFile != nil {
+		fmt.Fprintf(logFile, "%s %s\r\n", time.Now().Format("2006-01-02 15:04:05"), line)
+		logFile.Sync()
+	}
+}
+
 func fatal(text string) {
-	msg(appName, text, 0x10) // MB_ICONERROR
+	logf("失败: %s", text)
+	msg(appName, text+"\r\n\r\n安装日志："+logPath(), 0x10) // MB_ICONERROR
 	os.Exit(1)
+}
+
+func programData() string {
+	if v := os.Getenv("ProgramData"); v != "" {
+		return v
+	}
+	return `C:\ProgramData`
+}
+
+func logPath() string { return filepath.Join(programData(), appName, "install.log") }
+
+func openLog() {
+	dir := filepath.Join(programData(), appName)
+	if err := os.MkdirAll(dir, 0o755); err == nil {
+		logFile, _ = os.OpenFile(logPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	}
 }
 
 func programFiles() string {
@@ -51,13 +77,17 @@ func programFiles() string {
 func appDir() string { return filepath.Join(programFiles(), appName) }
 
 func run(name string, args ...string) string {
+	logf("执行: %s %s", name, strings.Join(args, " "))
 	cmd := exec.Command(name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
 	if err != nil {
-		return strings.TrimSpace(string(out)) + " " + err.Error()
+		logf("返回: %s (%v)", text, err)
+		return text + " " + err.Error()
 	}
-	return strings.TrimSpace(string(out))
+	logf("返回: %s", text)
+	return text
 }
 
 func extract(dest string) error {
@@ -106,10 +136,20 @@ func shortcut(lnk, target, icon string) {
 }
 
 func install() {
+	openLog()
+	logf("===== 开始安装 %s =====", appName)
+
 	dest := appDir()
+	logf("安装目录: %s", dest)
 	if err := extract(dest); err != nil {
 		fatal("解压失败：" + err.Error())
 	}
+
+	exe := filepath.Join(dest, "RemoteDesk.exe")
+	if _, err := os.Stat(exe); err != nil {
+		fatal("安装包不完整，找不到 RemoteDesk.exe：" + err.Error())
+	}
+	logf("解压完成")
 
 	// 网络层：注册为系统服务，开机自启
 	tailscaled := filepath.Join(dest, "bin", "tailscaled.exe")
@@ -117,29 +157,23 @@ func install() {
 	run(tailscaled, "install-system-daemon")
 	run("sc", "start", "Tailscale")
 	time.Sleep(3 * time.Second)
-	// 用内置密钥接入，用户端不需要登录
 	host, _ := os.Hostname()
 	run(tailscale, "up", "--login-server="+loginURL, "--authkey="+authKey,
 		"--hostname="+host, "--accept-dns=false", "--accept-routes=false", "--timeout=30s")
 
-	// 被控端配置目录放开给普通用户，否则桌面程序写不进凭据与日志
-	programData := os.Getenv("ProgramData")
-	if programData == "" {
-		programData = `C:\ProgramData`
-	}
-	confDir := filepath.Join(programData, "Sunshine")
+	// 被控端配置目录放开给普通用户
+	confDir := filepath.Join(programData(), "Sunshine")
 	os.MkdirAll(confDir, 0o755)
 	run("icacls", confDir, "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/C")
 	run(filepath.Join(dest, "bin", "sunshine", "sunshine.exe"), "--creds", "remotedesk", "remotedesk")
 
-	exe := filepath.Join(dest, "RemoteDesk.exe")
 	icon := filepath.Join(dest, "remotedesk.ico")
 	pub := os.Getenv("PUBLIC")
 	if pub == "" {
 		pub = `C:\Users\Public`
 	}
 	shortcut(filepath.Join(pub, "Desktop", appName+".lnk"), exe, icon)
-	shortcut(filepath.Join(os.Getenv("ProgramData"), `Microsoft\Windows\Start Menu\Programs`, appName+".lnk"), exe, icon)
+	shortcut(filepath.Join(programData(), `Microsoft\Windows\Start Menu\Programs`, appName+".lnk"), exe, icon)
 
 	// 卸载入口
 	self, _ := os.Executable()
@@ -154,12 +188,16 @@ func install() {
 	run("reg", "add", uninstKey, "/v", "UninstallString", "/t", "REG_SZ", "/d", `"`+uninst+`" --uninstall`, "/f")
 	run("reg", "add", uninstKey, "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f")
 
-	cmd := exec.Command(exe)
-	cmd.Dir = dest
-	cmd.Start()
+	logf("安装完成，准备启动")
+	msg(appName, "安装完成。\r\n\r\n桌面和开始菜单里都有 RemoteDesk 图标。\r\n若打不开，日志在：\r\n"+logPath(), 0x40)
+
+	// 通过 explorer 拉起，避免子进程继承管理员权限
+	run("explorer.exe", exe)
 }
 
 func uninstall() {
+	openLog()
+	logf("===== 开始卸载 =====")
 	dest := appDir()
 	run(filepath.Join(dest, "bin", "tailscaled.exe"), "uninstall-system-daemon")
 	pub := os.Getenv("PUBLIC")
@@ -167,9 +205,8 @@ func uninstall() {
 		pub = `C:\Users\Public`
 	}
 	os.Remove(filepath.Join(pub, "Desktop", appName+".lnk"))
-	os.Remove(filepath.Join(os.Getenv("ProgramData"), `Microsoft\Windows\Start Menu\Programs`, appName+".lnk"))
+	os.Remove(filepath.Join(programData(), `Microsoft\Windows\Start Menu\Programs`, appName+".lnk"))
 	run("reg", "delete", uninstKey, "/f")
-	// 自己正在运行，交给 cmd 延迟删除
 	run("cmd", "/c", "start", "", "/min", "cmd", "/c",
 		fmt.Sprintf(`ping -n 3 127.0.0.1 >nul & rmdir /s /q "%s"`, dest))
 }

@@ -58,6 +58,21 @@ cp -a "$DEPS/win/sz/Sunshine/." "$OUT/bin/sunshine/"
 cp -a "$DEPS/win/mz/." "$OUT/bin/moonlight/"
 cp -f "$ROOT/packaging/windows/remotedesk.ico" "$OUT/remotedesk.ico"
 
+# 排障入口：带 Qt 插件调试跑一次，然后把日志摊开
+cat > "$OUT/debug.cmd" <<'CMD'
+@echo off
+set QT_DEBUG_PLUGINS=1
+set QT_LOGGING_RULES=*=true
+start "" "%~dp0RemoteDesk.exe"
+timeout /t 6 >nul
+if exist "%LOCALAPPDATA%\RemoteDesk\remotedesk.log" (
+    notepad "%LOCALAPPDATA%\RemoteDesk\remotedesk.log"
+) else (
+    echo 没有生成日志，程序可能在 Qt 初始化前就退出了。
+    pause
+)
+CMD
+
 log "生成载荷"
 ( cd "$OUT" && rm -f "$ROOT/dist/win/payload.zip" && zip -q -r "$ROOT/dist/win/payload.zip" . )
 install -m644 "$ROOT/dist/win/payload.zip" "$ROOT/packaging/windows/setup/payload.zip"
