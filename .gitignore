@@ -18,9 +18,6 @@ packaging/windows/setup/rsrc.syso
 packaging/windows/remotedesk.ico
 packaging/windows/setup/rsrc.rc
 
-# 上游源码（本地按需拉取，不入库）
-third_party/
-
 # 个人文档
 HANDOVER.md
 RemoteDesk整体计划.md
