@@ -103,7 +103,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/remotedesk/bin/tailscaled --state=/var/lib/remotedesk/tailscaled.state --socket=/run/remotedesk/tailscaled.sock --port=41641
+ExecStart=/opt/remotedesk/bin/tailscaled --state=/var/lib/remotedesk/tailscaled.state --socket=/run/remotedesk/tailscaled.sock --port=41641 --tun=remotedesk0
 # 桌面程序以普通用户身份连这个套接字，所以放开本地权限
 ExecStartPost=/bin/sh -c 'chmod 0666 /run/remotedesk/tailscaled.sock 2>/dev/null || true'
 RuntimeDirectory=remotedesk
@@ -131,6 +131,47 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 UNIT
 
+# ---- 路由守卫 ----
+# 系统里若同时装着官方 Tailscale，两边共用 table 52，官方重启会清掉本产品的路由，
+# 于是 ping 通但数据面全丢。用 /32 主机路由兜底，不碰对方的网段。
+cat > "$PKG/opt/remotedesk/bin/netup-routes.sh" <<'ROUTE'
+#!/bin/sh
+SOCK=/run/remotedesk/tailscaled.sock
+TS=/opt/remotedesk/bin/tailscale
+DEV=remotedesk0
+[ -S "$SOCK" ] || exit 0
+ip link show "$DEV" >/dev/null 2>&1 || exit 0
+"$TS" --socket="$SOCK" status 2>/dev/null \
+  | awk 'NR>1 && $1 ~ /^100\./ {print $1}' \
+  | while read -r ip; do
+        ip route replace "$ip/32" dev "$DEV" 2>/dev/null || true
+    done
+ROUTE
+chmod 755 "$PKG/opt/remotedesk/bin/netup-routes.sh"
+
+cat > "$PKG/lib/systemd/system/remotedesk-routes.service" <<'UNIT'
+[Unit]
+Description=RemoteDesk 路由守卫
+After=remotedesk-tailscaled.service
+Requires=remotedesk-tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/remotedesk/bin/netup-routes.sh
+UNIT
+
+cat > "$PKG/lib/systemd/system/remotedesk-routes.timer" <<'UNIT'
+[Unit]
+Description=RemoteDesk 路由守卫（周期性补路由）
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=20s
+
+[Install]
+WantedBy=timers.target
+UNIT
+
 cat > "$PKG/DEBIAN/postinst" <<'POST'
 #!/bin/sh
 set -e
@@ -144,6 +185,9 @@ if command -v systemctl >/dev/null 2>&1; then
     # 用内置密钥自动接入，桌面程序只读状态，全程不需要用户操作
     systemctl enable remotedesk-netup.service || true
     systemctl start remotedesk-netup.service || true
+    # 补主机路由，否则和官方 Tailscale 共存时数据面会被清掉
+    systemctl enable --now remotedesk-routes.timer || true
+    systemctl start remotedesk-routes.service || true
 fi
 exit 0
 POST
@@ -153,6 +197,7 @@ cat > "$PKG/DEBIAN/prerm" <<'PRE'
 set -e
 if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now remotedesk-netup.service || true
+    systemctl disable --now remotedesk-routes.timer || true
     systemctl disable --now remotedesk-tailscaled.service || true
 fi
 exit 0
