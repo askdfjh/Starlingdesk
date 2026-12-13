@@ -84,9 +84,8 @@ Headscale 侧不单独落库 `headscale_user` 字段：登录时按 `username` �
   1. 校验账号与 `password_hash`；不匹配则返回 HTTP `401`，并按真实客户端 IP 记一次失败；
   2. **按真实客户端 IP 限流**：10 分钟内累计失败 5 次后，该 IP 的登录请求返回 `429` 并封禁 10 分钟；登录成功清零。反代部署时不能直接用 TCP 层的 `RemoteAddr`（那会是反代容器 IP，一个人输错就会封掉所有人），取真实 IP 的方法见 2.5；
   3. 在 Headscale 中按 `username` get-or-create 用户（并发撞唯一约束时改为再查一次）；
-  4. 签发 preauthkey：**每次登录都新建** `reusable=true`、`ephemeral=false`、有效期为 `-key-ttl`（默认 90 天，可自行调短）的 key。
+  4. 签发 preauthkey：**每次登录都新建** `reusable=false`、`ephemeral=false`、有效期为 `-key-ttl`（默认 10 分钟）的一次性 key。
      > Headscale 0.26+ 的 preauthkey 列表接口只返回脱敏值（`hskey-auth-<prefix>-***`），**不能从列表复用**。按“查找可复用 key”实现会把截断的 key 发给客户端，注册时报 `failed to parse auth-key: key too short`。
-     > 如果更在意 key 的泄露面，也可以改成每次登录签发 10 分钟一次性 key（`reusable=false`）：客户端每次登录本来就会重新调用 `/login` 取新 key，两种策略都兼容。
   5. 为该账号生成/取出 `pair_key`；
   6. 返回 HTTP `200` 与以下字段：
 
@@ -184,7 +183,7 @@ https://sd.example.com:8443 {
 
 1. `curl -sS https://sd.example.com:8443/authd/v1/health` 返回 `200` 与 `{"status":"pass"}`。
 2. `curl -sS -X POST https://sd.example.com:8443/authd/v1/register -H 'Content-Type: application/json' -d '{"username":"test1","password":"Password123!"}'` 返回 `200` 与 `{"ok":"1"}`。
-3. 调用 `/authd/v1/login` 返回包含 `server`、`authkey`、`pairkey` 的 `200` JSON；再次登录应返回同一个 `pairkey`，且 `authkey` 可复用。
+3. 调用 `/authd/v1/login` 返回包含 `server`、`authkey`、`pairkey` 的 `200` JSON；再次登录应返回同一个 `pairkey`，以及一个全新的完整 `authkey`（`hskey-auth-` 前缀后至少 77 字符，不能是 16 位脱敏前缀）。
 4. 密码错误连续 5 次后，同一 IP 的第 6 次登录返回 `429`。
 5. 两台设备使用同一账号登录后互相可见，且另一测试账号 `test2` 无法看到 `test1` 的设备。
 6. 点击「配对」与「连接」，确认可自动完成 PIN 提交并建立 Moonlight 串流。
