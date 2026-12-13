@@ -53,6 +53,10 @@ RD_RUNTIME_DIR=/path/to/shell-bundle ./packaging/windows/build-win.sh
 3. 关闭主窗口默认收进系统托盘，被控端继续运行；退出请走托盘菜单「退出 Starlingdesk」。
 4. 串流画质可在设备页选择 1080p/2K/4K 预设，并切换窗口/全屏。
 
+## 自建服务端
+
+想在自有 VPS 上部署控制面（Headscale）与账号服务，见 [docs/VPS_DEPLOY.md](docs/VPS_DEPLOY.md)：包含端口清单、`/authd/v1` 接口契约、ACL 隔离、反代配置与验收清单。
+
 ## 目录
 
 ```
@@ -60,6 +64,7 @@ src/shell/             Qt 图形壳（本仓库自有代码）
 third_party/           tailscale / sunshine / moonlight-qt 上游源码与本地补丁
 packaging/linux/       .deb 打包
 packaging/windows/     Windows 交叉构建、原生构建与 Inno Setup 安装器
+docs/                  自建服务端部署文档
 build.sh               本机构建入口
 third_party/PATCHES.md 上游修改清单，同步上游时必须重放
 ```
