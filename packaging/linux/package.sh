@@ -146,7 +146,8 @@ Wants=network-online.target
 Type=simple
 ExecStart=/opt/starlingdesk/bin/tailscaled --state=/var/lib/starlingdesk/tailscaled.state --socket=/run/starlingdesk/tailscaled.sock --port=41641 --tun=starlingdesk0
 # 仅向 starlingdesk 组开放套接字读写，避免 0666 暴露给本机所有用户
-ExecStartPost=/bin/sh -c 'chgrp starlingdesk /run/starlingdesk/tailscaled.sock 2>/dev/null || true; chmod 0660 /run/starlingdesk/tailscaled.sock 2>/dev/null || true'
+# tailscaled 异步创建套接字：先等它出现，再把权限收紧到专用组
+ExecStartPost=/bin/sh -c 'timeout 10 sh -c "while [ ! -S /run/starlingdesk/tailscaled.sock ]; do sleep 0.1; done"; chgrp starlingdesk /run/starlingdesk/tailscaled.sock 2>/dev/null || true; chmod 0660 /run/starlingdesk/tailscaled.sock 2>/dev/null || true'
 RuntimeDirectory=starlingdesk
 StateDirectory=starlingdesk
 Restart=always
@@ -238,6 +239,8 @@ if command -v systemctl >/dev/null 2>&1; then
             sleep 0.5; i=$((i+1))
         done
         # 当前桌面会话尚未刷新附加组时，用 ACL 让安装用户立即免注销可用
+        chgrp starlingdesk /run/starlingdesk/tailscaled.sock 2>/dev/null || true
+        chmod 0660 /run/starlingdesk/tailscaled.sock 2>/dev/null || true
         command -v setfacl >/dev/null 2>&1 && setfacl -m "u:${SUDO_USER}:rw" /run/starlingdesk/tailscaled.sock 2>/dev/null || true
         /opt/starlingdesk/bin/tailscale --socket=/run/starlingdesk/tailscaled.sock \
             set --operator="$SUDO_USER" 2>/dev/null || true
