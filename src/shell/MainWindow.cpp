@@ -298,11 +298,15 @@ void MainWindow::refresh()
     if (!st.ok) {
         clearDevices();
         m_lastSignature.clear();
-        m_account->setText(
-            QStringLiteral("● %1")
-                .arg(st.error.isEmpty() ? QStringLiteral("网络层未就绪") : st.error));
+        const QString err = st.error.isEmpty() ? QStringLiteral("网络层未就绪") : st.error;
+        m_account->setText(QStringLiteral("● %1").arg(err));
         m_account->setStyleSheet(QStringLiteral("color: #F87171;"));
         m_local->clear();
+        // 首次启动就失败时还停在登录页，错误要显示在这里，不能藏进隐藏的设备页
+        if (m_pages->currentIndex() == kLoginPage && m_loginBtn->isEnabled()) {
+            m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
+            m_loginHint->setText(err);
+        }
         return;
     }
 

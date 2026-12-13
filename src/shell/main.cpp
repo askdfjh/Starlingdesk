@@ -126,6 +126,7 @@ QScrollArea {
 
 int main(int argc, char *argv[])
 {
+    QCoreApplication::setOrganizationName(QStringLiteral("Starlingdesk"));
     QCoreApplication::setApplicationName(QStringLiteral("Starlingdesk"));
     qInstallMessageHandler(logToFile);
     qInfo().noquote() << "启动 Starlingdesk" << QSysInfo::prettyProductName();

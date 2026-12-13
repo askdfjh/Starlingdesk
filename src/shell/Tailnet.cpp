@@ -292,11 +292,14 @@ void Tailnet::login(const QString &user, const QString &password)
     // 调试通道：设置了 RD_AUTHKEY 就跳过账号服务，直接用该密钥接入
     const QString debugKey = qEnvironmentVariable("RD_AUTHKEY");
     if (!debugKey.isEmpty()) {
+        m_loggingIn = true;
+        m_operatorRetried = false;
         runUp(loginServer(), debugKey);
         return;
     }
 
     m_loggingIn = true;
+    m_operatorRetried = false;
     m_conflictRetried = false;
     m_pendingUser = user.toLower().trimmed();
     m_pendingPassword = password;
@@ -413,6 +416,7 @@ void Tailnet::runUp(const QString &server, const QString &authkey)
         return;
     }
 
+    m_loginOutput.clear();
     const QStringList args = cliArgs({
         QStringLiteral("up"),
         QStringLiteral("--login-server=") + server,
@@ -461,9 +465,16 @@ void Tailnet::grantOperatorThen(std::function<void()> then)
         return;
     }
     const QString user = QString::fromLocal8Bit(qgetenv("USER"));
+    if (user.isEmpty()) {
+        m_loggingIn = false;
+        emit loginFinished(false, QStringLiteral("无法获取当前用户名，请手动设置 tailscale operator"));
+        return;
+    }
+    QStringList args = cliArgs({QStringLiteral("set"), QStringLiteral("--operator=") + user});
+    args.prepend(m_cli);
     QProcess *proc = new QProcess(this);
     proc->setProgram(QStringLiteral("pkexec"));
-    proc->setArguments(cliArgs({QStringLiteral("set"), QStringLiteral("--operator=") + user}));
+    proc->setArguments(args);
     proc->setProcessChannelMode(QProcess::MergedChannels);
     connect(proc, &QProcess::finished, this, [this, proc, then](int code) {
         proc->deleteLater();

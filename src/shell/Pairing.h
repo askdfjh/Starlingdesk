@@ -37,4 +37,5 @@ private:
     QString m_name;
     int m_attempts = 0;
     bool m_done = false;
+    bool m_pinSubmitted = false;
 };

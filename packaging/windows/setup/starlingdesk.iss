@@ -29,7 +29,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
-OutputDir={#ROOT}dist\win
+OutputDir={#ROOT}\dist\win
 OutputBaseFilename=Starlingdesk-Setup
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\starlingdesk.ico
@@ -44,7 +44,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; \
 
 [Files]
 ; 安装前若文件被占用会提示关闭（CloseApplications 默认开启）
-Source: "{#ROOT}dist\win\Starlingdesk\*"; DestDir: "{app}"; \
+Source: "{#ROOT}\dist\win\Starlingdesk\*"; DestDir: "{app}"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
@@ -235,6 +235,8 @@ begin
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Tailscaled');
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Sunshine');
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-App');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Ports-TCP');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Ports-UDP');
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Tailscaled dir=in action=allow program="' + Tailscaled + '" enable=yes profile=any');
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Sunshine dir=in action=allow program="' + Sunshine + '" enable=yes profile=any');
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-App dir=in action=allow program="' + App + '\Starlingdesk.exe" enable=yes profile=any');

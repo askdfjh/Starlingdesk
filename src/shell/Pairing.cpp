@@ -59,6 +59,7 @@ void Pairing::start(const QString &ip)
     m_ip = ip;
     m_attempts = 0;
     m_done = false;
+    m_pinSubmitted = false;
     m_pin = QString::number(QRandomGenerator::global()->bounded(1000, 10000));
     m_name = QSysInfo::machineHostName();
     if (m_name.isEmpty())
@@ -77,8 +78,12 @@ void Pairing::start(const QString &ip)
     connect(m_moonlight, &QProcess::finished, this, [this](int code) {
         if (m_done)
             return;
-        done(false, code == 0 ? QStringLiteral("配对未完成")
-                              : QStringLiteral("对端未响应配对请求"));
+        if (m_pinSubmitted && code == 0) {
+            done(true, QStringLiteral("已配对 %1").arg(m_ip));
+        } else {
+            done(false, code == 0 ? QStringLiteral("配对未完成")
+                                  : QStringLiteral("对端未响应配对请求"));
+        }
     });
     m_moonlight->start();
 
@@ -151,10 +156,21 @@ void Pairing::submitPin(const QString &pairingId, const QString &name)
 
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
-        if (status == 200 && root.value(QStringLiteral("status")).toBool())
-            done(true, QStringLiteral("已配对 %1").arg(m_ip));
-        else
+        if (status == 200 && root.value(QStringLiteral("status")).toBool()) {
+            m_pinSubmitted = true;
+            emit progress(QStringLiteral("PIN 已提交，等待完成证书交换…"));
+            if (!m_moonlight || m_moonlight->state() == QProcess::NotRunning) {
+                done(true, QStringLiteral("已配对 %1").arg(m_ip));
+            } else {
+                // 等 moonlight 自己写完本地证书再收尾，避免中途销毁进程
+                QTimer::singleShot(10000, this, [this] {
+                    if (!m_done)
+                        done(false, QStringLiteral("等待对端完成配对超时"));
+                });
+            }
+        } else {
             done(false, QStringLiteral("PIN 提交失败（HTTP %1）").arg(status));
+        }
     });
 }
 
@@ -165,9 +181,15 @@ void Pairing::done(bool ok, const QString &detail)
     m_done = true;
     m_poll->stop();
     if (m_moonlight) {
-        m_moonlight->disconnect(this);
-        m_moonlight->deleteLater();
+        QProcess *proc = m_moonlight;
         m_moonlight = nullptr;
+        proc->disconnect(this);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->terminate();
+            if (!proc->waitForFinished(1500))
+                proc->kill();
+        }
+        proc->deleteLater();
     }
     emit finished(ok, detail);
 }

@@ -48,6 +48,7 @@ if [ -n "$SHELL_EXE" ]; then
         RUNTIME_DIR="$(cd "$(dirname "$SHELL_EXE")" && pwd)"
     fi
     [[ "$SHELL_EXE" = /* ]] || SHELL_EXE="$(cd "$(dirname "$SHELL_EXE")" && pwd)/$(basename "$SHELL_EXE")"
+    EXE="$SHELL_EXE"
 else
     log "校验工具链"
     HOST_GCC="$(host_gcc_version)"

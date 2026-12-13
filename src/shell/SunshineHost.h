@@ -30,6 +30,8 @@ private:
     void waitForPort(bool up);
 
     QString binary() const;
+    QString configDir() const;
+    QString configPath() const;
     QString statePath() const;
     QString logPath() const;
 

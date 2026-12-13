@@ -46,10 +46,20 @@ QString SunshineHost::binary() const
     return bundled;
 }
 
+QString SunshineHost::configDir() const
+{
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation))
+        .filePath(QStringLiteral("sunshine"));
+}
+
+QString SunshineHost::configPath() const
+{
+    return QDir(configDir()).filePath(QStringLiteral("sunshine.conf"));
+}
+
 QString SunshineHost::statePath() const
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
-        .filePath(QStringLiteral("sunshine/sunshine_state.json"));
+    return QDir(configDir()).filePath(QStringLiteral("sunshine_state.json"));
 }
 
 QString SunshineHost::logPath() const
@@ -80,15 +90,33 @@ bool SunshineHost::ensureCredentials(QString *detail)
         return false;
     }
 
+    // 配置、证书、状态、日志全部放在用户可写目录，避免 Windows 普通用户往 Program Files/ProgramData 写
+    QDir().mkpath(configDir());
+    const QString conf = configPath();
+    if (!QFile::exists(conf)) {
+        QFile f(conf);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            *detail = QStringLiteral("写入被控端配置失败");
+            return false;
+        }
+        const QDir dir(configDir());
+        f.write("file_state = " + statePath().toUtf8() + "\n");
+        f.write("credentials_file = " + statePath().toUtf8() + "\n");
+        f.write("pkey = " + dir.filePath(QStringLiteral("pkey.pem")).toUtf8() + "\n");
+        f.write("cert = " + dir.filePath(QStringLiteral("cert.pem")).toUtf8() + "\n");
+        f.write("file_apps = " + dir.filePath(QStringLiteral("apps.json")).toUtf8() + "\n");
+        f.write("log_path = " + dir.filePath(QStringLiteral("sunshine.log")).toUtf8() + "\n");
+    }
+
     // 保留原始凭据一次，便于回退
     const QString path = statePath();
     const QString backup = path + QStringLiteral(".orig");
     if (QFile::exists(path) && !QFile::exists(backup))
         QFile::copy(path, backup);
 
-    // 交给 Sunshine 自己写凭据，保证 hash/salt 格式与它自身一致
+    // 配置文件路径必须放在 --creds 之前（Sunshine 解析到 -- 就停止，后面不再认位置参数）
     QProcess proc;
-    proc.start(exe, {QStringLiteral("--creds"), QString::fromLatin1(kUser), pass});
+    proc.start(exe, {conf, QStringLiteral("--creds"), QString::fromLatin1(kUser), pass});
     if (!proc.waitForFinished(15000) || proc.exitCode() != 0) {
         *detail = QStringLiteral("写入被控端凭据失败");
         return false;
@@ -137,6 +165,7 @@ bool SunshineHost::startHost(QString *detail)
 
     m_proc = new QProcess(this);
     m_proc->setProgram(exe);
+    m_proc->setArguments({configPath()});
     // 被控端要按自己所在目录找 assets，工作目录必须跟着走
     m_proc->setWorkingDirectory(QFileInfo(exe).absolutePath());
     m_proc->setProcessChannelMode(QProcess::MergedChannels);
@@ -163,6 +192,7 @@ bool SunshineHost::startHost(QString *detail)
         QThread::msleep(250);
     }
     *detail = QStringLiteral("被控组件没有就绪，见 %1").arg(logPath());
+    stopHost();
     return false;
 }
 
