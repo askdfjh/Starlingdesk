@@ -148,10 +148,20 @@ void Pairing::pollPending()
         if (pairings.isEmpty())
             return;
 
-        // Sunshine 按过期时间升序返回待配对列表，最旧的在最前；
-        // 之前失败的请求会一直留在最前面，取 first() 会把 PIN 提交给旧请求，
-        // 导致每次配对都失败、下次再配。最新的请求在末尾。
-        const QJsonObject item = pairings.last().toObject();
+        // 可能同时存在其他设备的待配对请求；按本机 tailnet IP 只认自己的。
+        // Sunshine 按过期时间升序返回，末尾最新，所以取最后一个匹配项。
+        const QString ownIp = QSettings().value(QStringLiteral("net/selfIp")).toString();
+        QJsonObject item;
+        for (const QJsonValue &value : pairings) {
+            const QJsonObject pending = value.toObject();
+            if (ownIp.isEmpty()
+                || pending.value(QStringLiteral("address")).toString() == ownIp)
+                item = pending;
+        }
+        // 有本机地址但没匹配到：不要提交 PIN，避免发给其他设备
+        if (item.isEmpty())
+            return;
+
         const QString id = item.value(QStringLiteral("id")).toString();
         if (id.isEmpty())
             return;

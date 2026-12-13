@@ -358,6 +358,9 @@ void Tailnet::handleStatus(const QByteArray &json)
     const QJsonArray selfIps = self.value(QStringLiteral("TailscaleIPs")).toArray();
     if (!selfIps.isEmpty())
         st.selfIp = selfIps.first().toString();
+    // 配对轮询要按来源地址认出自己的请求；跨线程只读，落一份最新值
+    if (QSettings().value(QStringLiteral("net/selfIp")).toString() != st.selfIp)
+        QSettings().setValue(QStringLiteral("net/selfIp"), st.selfIp);
 
     // 多用户/共享节点时不能盲取第一个用户，必须按 Self.UserID 精确匹配
     const QJsonObject users = root.value(QStringLiteral("User")).toObject();
