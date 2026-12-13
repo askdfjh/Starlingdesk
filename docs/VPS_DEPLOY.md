@@ -276,8 +276,8 @@ https://sd.example.com:8443 {
 | 平台 | 路径 |
 | --- | --- |
 | Linux | `~/.config/Starlingdesk/server.conf` |
-| Windows | `%APPDATA%\Starlingdesk\server.conf` |
-| macOS | `~/Library/Application Support/Starlingdesk/server.conf` |
+| Windows | `%LOCALAPPDATA%\Starlingdesk\server.conf` |
+| macOS | `~/Library/Preferences/Starlingdesk/server.conf` |
 
 文件内容只有一行（把 `https://sd.example.com:8443` 换成你的 `PUBLIC_URL`）：
 
@@ -296,16 +296,16 @@ chmod 600 ~/.config/Starlingdesk/server.conf
 
 ```powershell
 # Windows（PowerShell）
-$dir = Join-Path $env:APPDATA 'Starlingdesk'
+$dir = Join-Path $env:LOCALAPPDATA 'Starlingdesk'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Set-Content -Path (Join-Path $dir 'server.conf') -Value 'server=https://sd.example.com:8443' -Encoding ascii
 ```
 
 ```bash
 # macOS
-mkdir -p ~/Library/Application\ Support/Starlingdesk
-printf 'server=https://sd.example.com:8443\n' > ~/Library/Application\ Support/Starlingdesk/server.conf
-chmod 600 ~/Library/Application\ Support/Starlingdesk/server.conf
+mkdir -p ~/Library/Preferences/Starlingdesk
+printf 'server=https://sd.example.com:8443\n' > ~/Library/Preferences/Starlingdesk/server.conf
+chmod 600 ~/Library/Preferences/Starlingdesk/server.conf
 ```
 
 **分发给其他电脑**

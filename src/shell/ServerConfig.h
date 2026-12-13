@@ -13,10 +13,10 @@ struct ParsedServerConfig {
 
 namespace ServerConfig {
 
-// AppConfigLocation/server.conf
-// Windows: %APPDATA%\Starlingdesk\server.conf
+// AppConfigLocation/server.conf（与 QStandardPaths 实际返回一致）
+// Windows: %LOCALAPPDATA%\Starlingdesk\server.conf
 // Linux:   ~/.config/Starlingdesk/server.conf
-// macOS:   ~/Library/Application Support/Starlingdesk/server.conf
+// macOS:   ~/Library/Preferences/Starlingdesk/server.conf
 QString serverConfigPath();
 
 // 规范化地址：去不可见字符/全角冒号、补 https://、去末尾斜杠，并对协议、host、
