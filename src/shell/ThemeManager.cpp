@@ -397,6 +397,10 @@ QPushButton#permLink {
     font-weight: 600;
     padding: 2px 4px;
 }
+QPushButton:focus, QToolButton:focus, QAbstractButton:focus,
+QCheckBox:focus, QComboBox:focus {
+    outline: none;
+}
 )QSS");
 
     qss.replace("@canvas@", t.canvas)

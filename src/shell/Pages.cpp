@@ -80,6 +80,8 @@ DevicesPage::DevicesPage(QWidget *parent)
     m_fullBtn = new QPushButton(QStringLiteral("全屏"));
     m_winBtn->setObjectName(QStringLiteral("segBtn"));
     m_fullBtn->setObjectName(QStringLiteral("segBtn"));
+    m_winBtn->setFocusPolicy(Qt::NoFocus);
+    m_fullBtn->setFocusPolicy(Qt::NoFocus);
     segLay->addWidget(m_winBtn);
     segLay->addWidget(m_fullBtn);
 
@@ -453,6 +455,7 @@ SettingsPage::SettingsPage(QWidget *parent)
     m_darkBtn = new QPushButton(QStringLiteral("黑夜"));
     for (auto *b : {m_autoBtn, m_lightBtn, m_darkBtn}) {
         b->setObjectName(QStringLiteral("segBtn"));
+        b->setFocusPolicy(Qt::NoFocus);
         segLay->addWidget(b);
     }
     connect(m_autoBtn, &QPushButton::clicked, this, [] { ThemeManager::instance().setMode(ThemeManager::Mode::Auto); });
@@ -531,6 +534,8 @@ AuthPage::AuthPage(QWidget *parent)
     m_regTab = new QPushButton(QStringLiteral("注册"));
     m_loginTab->setObjectName(QStringLiteral("segBtn"));
     m_regTab->setObjectName(QStringLiteral("segBtn"));
+    m_loginTab->setFocusPolicy(Qt::NoFocus);
+    m_regTab->setFocusPolicy(Qt::NoFocus);
     segLay->addWidget(m_loginTab, 1);
     segLay->addWidget(m_regTab, 1);
     lay->addWidget(segWrap);

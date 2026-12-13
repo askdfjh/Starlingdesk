@@ -50,6 +50,8 @@ Source: "{#ROOT}\dist\win\Starlingdesk\*"; DestDir: "{app}"; \
 [Dirs]
 ; Starlingdesk 数据目录放开给普通用户（Sunshine 配置已迁到用户 LocalAppData）
 Name: "{commonappdata}\Starlingdesk"; Permissions: users-modify
+; Windows 版 Sunshine 启动 apply_config() 时仍会固定尝试创建 <exe目录>\config
+Name: "{app}\bin\sunshine\config"; Permissions: users-modify
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

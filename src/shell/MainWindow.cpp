@@ -55,6 +55,7 @@ public:
         setCursor(Qt::PointingHandCursor);
         setMinimumHeight(32);
         setIconSize(QSize(16, 16));
+        setFocusPolicy(Qt::NoFocus);
     }
 
     void setBadge(const QString &text)
@@ -432,7 +433,9 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
     }
 
     const bool needsLogin = st.backend == QStringLiteral("NeedsLogin")
-        || st.backend == QStringLiteral("Stopped");
+        || st.backend == QStringLiteral("Stopped")
+        || st.backend == QStringLiteral("NoState")
+        || st.backend.isEmpty();
     if (needsLogin) {
         m_hostAuto = false;
         m_manualLogin = false;

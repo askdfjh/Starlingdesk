@@ -537,9 +537,10 @@ void Tailnet::runUp(const QString &server, const QString &authkey)
     }
     keyFile->write(authkey.toUtf8());
     keyFile->flush();
+    keyFile->close();
 
     m_loginOutput.clear();
-    const QStringList args = cliArgs({
+    QStringList upArgs = {
         QStringLiteral("up"),
         QStringLiteral("--login-server=") + server,
         QStringLiteral("--auth-key=file:") + keyFile->fileName(),
@@ -547,7 +548,12 @@ void Tailnet::runUp(const QString &server, const QString &authkey)
         QStringLiteral("--accept-dns=false"),
         QStringLiteral("--accept-routes=false"),
         QStringLiteral("--timeout=20s"),
-    });
+    };
+#ifdef Q_OS_WIN
+    // Windows 系统服务没有官方托盘 GUI 常驻；不加 unattended，CLI 退出后状态会回退到 NoState
+    upArgs << QStringLiteral("--unattended");
+#endif
+    const QStringList args = cliArgs(upArgs);
 
     m_loginProc->setProgram(m_cli);
     m_loginProc->setArguments(args);
