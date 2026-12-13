@@ -3,19 +3,21 @@
 #include <QString>
 #include <QWidget>
 
-class QCheckBox;
+class QAction;
 class QCloseEvent;
-class QComboBox;
+class QFrame;
 class QLabel;
-class QLineEdit;
 class QPushButton;
 class QStackedWidget;
 class QSystemTrayIcon;
-class QAction;
-class QVBoxLayout;
+class AuthPage;
+class DevicesPage;
+class HostPage;
 class Pairing;
+class SettingsPage;
 class SunshineHost;
 class Tailnet;
+class ToggleSwitch;
 struct TailnetState;
 
 class MainWindow : public QWidget {
@@ -30,45 +32,38 @@ protected:
 private slots:
     void refresh();
     void onAllowToggled(bool on);
-    void onLoginClicked();
-    void onRegisterClicked();
 
 private:
     void setupTray();
+    void switchPage(int index);
+    void syncHostUi(bool on, bool enabled = true);
     void onTailnetRefreshed(const TailnetState &st);
-    void clearDevices();
-    void addCard(const QString &host, const QString &os, const QString &ip,
-                 bool online, bool direct, const QString &endpoint);
     void connectTo(const QString &ip);
     void pairWith(const QString &ip);
-    void setStatus(const QString &text);
-    void showDevicePage();
-    void showLoginPage();
+
+    QFrame *m_sidebar = nullptr;
+    QPushButton *m_navDevices = nullptr;
+    QPushButton *m_navHost = nullptr;
+    QPushButton *m_navSettings = nullptr;
+    ToggleSwitch *m_sideHostSwitch = nullptr;
+    QLabel *m_sideAccount = nullptr;
+    QLabel *m_sideIp = nullptr;
 
     QStackedWidget *m_pages = nullptr;
-    QLineEdit *m_userEdit = nullptr;
-    QLineEdit *m_passEdit = nullptr;
-    QPushButton *m_loginBtn = nullptr;
-    QPushButton *m_registerBtn = nullptr;
-    QComboBox *m_preset = nullptr;
-    QCheckBox *m_fullscreen = nullptr;
-    QLabel *m_loginHint = nullptr;
-    QLabel *m_account = nullptr;
-    QLabel *m_local = nullptr;
-    QPushButton *m_loginBack = nullptr;
-    QVBoxLayout *m_list = nullptr;
-    QCheckBox *m_allow = nullptr;
-    QLabel *m_status = nullptr;
+    DevicesPage *m_devicesPage = nullptr;
+    HostPage *m_hostPage = nullptr;
+    SettingsPage *m_settingsPage = nullptr;
+    AuthPage *m_authPage = nullptr;
+
     Tailnet *m_net = nullptr;
     Pairing *m_pairing = nullptr;
     SunshineHost *m_host = nullptr;
     QSystemTrayIcon *m_tray = nullptr;
     QAction *m_trayAllow = nullptr;
+
     bool m_quitting = false;
     bool m_toggling = false;
     bool m_hostAuto = false;
-    // 用户主动点“重新登录”后停在登录页，定时刷新不要把人拽回设备列表
     bool m_manualLogin = false;
-    // 设备列表签名：内容没变就不重建卡片，避免定时刷新时闪烁、丢焦点
     QString m_lastSignature;
 };

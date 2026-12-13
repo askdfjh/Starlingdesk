@@ -354,6 +354,42 @@ QScrollArea {
     border: none;
     background: transparent;
 }
+QFrame#segWrap {
+    background-color: @elevated@;
+    border: 1px solid @border@;
+    border-radius: 7px;
+}
+QPushButton#segBtn {
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    padding: 4px 10px;
+    color: @muted@;
+}
+QPushButton#segBtn[active="true"] {
+    background-color: @surface@;
+    color: @text@;
+    font-weight: 600;
+}
+QPushButton#accountCard {
+    background-color: @surface@;
+    border: 1px solid @border@;
+    border-radius: 8px;
+    padding: 0;
+    text-align: left;
+}
+QPushButton#accountCard:hover {
+    border-color: @borderHover@;
+}
+QLabel#osBadge {
+    background-color: @elevated@;
+    color: @muted@;
+    border-radius: 4px;
+    padding: 1px 5px;
+}
+QFrame#divider {
+    background-color: @border@;
+}
 )QSS");
 
     qss.replace("@canvas@", t.canvas)

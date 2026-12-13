@@ -1,0 +1,533 @@
+#include "Pages.h"
+
+#include "ThemeManager.h"
+#include "ToggleSwitch.h"
+
+#include <QComboBox>
+#include <QFont>
+#include <QFontDatabase>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSettings>
+#include <QStyle>
+#include <QVBoxLayout>
+
+namespace {
+
+void setProp(QWidget *w, const char *name, bool val)
+{
+    w->setProperty(name, val);
+    if (QStyle *st = w->style()) {
+        st->unpolish(w);
+        st->polish(w);
+    }
+}
+
+QFont monoFont(int px = 12)
+{
+    QFont f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    f.setPixelSize(px);
+    return f;
+}
+
+QString platformEncoderLabel()
+{
+#ifdef Q_OS_MACOS
+    return QStringLiteral("VideoToolbox");
+#elif defined(Q_OS_WIN)
+    return QStringLiteral("DXVA2 / NVENC");
+#else
+    return QStringLiteral("VAAPI");
+#endif
+}
+
+} // namespace
+
+// ==================== DevicesPage ====================
+
+DevicesPage::DevicesPage(QWidget *parent)
+    : QWidget(parent)
+{
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(20, 18, 20, 14);
+    root->setSpacing(12);
+
+    // 顶部工具条
+    auto *top = new QHBoxLayout;
+    top->setSpacing(8);
+    auto *heading = new QLabel(QStringLiteral("设备"));
+    heading->setObjectName(QStringLiteral("title"));
+    top->addWidget(heading);
+    top->addStretch(1);
+
+    m_preset = new QComboBox;
+    m_preset->addItem(QStringLiteral("1080p 60 · 8M"), QStringLiteral("1080"));
+    m_preset->addItem(QStringLiteral("2K 60 · 20M"), QStringLiteral("1440"));
+    m_preset->addItem(QStringLiteral("4K 60 · 40M"), QStringLiteral("4k"));
+
+    auto *segWrap = new QFrame;
+    segWrap->setObjectName(QStringLiteral("segWrap"));
+    auto *segLay = new QHBoxLayout(segWrap);
+    segLay->setContentsMargins(2, 2, 2, 2);
+    segLay->setSpacing(2);
+    m_winBtn = new QPushButton(QStringLiteral("窗口"));
+    m_fullBtn = new QPushButton(QStringLiteral("全屏"));
+    m_winBtn->setObjectName(QStringLiteral("segBtn"));
+    m_fullBtn->setObjectName(QStringLiteral("segBtn"));
+    segLay->addWidget(m_winBtn);
+    segLay->addWidget(m_fullBtn);
+
+    auto *refreshBtn = new QPushButton(QStringLiteral("刷新"));
+    connect(refreshBtn, &QPushButton::clicked, this, &DevicesPage::refreshRequested);
+
+    top->addWidget(m_preset);
+    top->addWidget(segWrap);
+    top->addWidget(refreshBtn);
+    root->addLayout(top);
+
+    // 读取画质与窗口偏好
+    {
+        QSettings ui;
+        const QString preset = ui.value(QStringLiteral("stream/preset"), QStringLiteral("1440")).toString();
+        const int idx = m_preset->findData(preset);
+        m_preset->setCurrentIndex(idx < 0 ? 1 : idx);
+        m_fullscreen = ui.value(QStringLiteral("stream/fullscreen"), true).toBool();
+        setDisplayMode(m_fullscreen);
+    }
+    connect(m_preset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        QSettings ui;
+        ui.setValue(QStringLiteral("stream/preset"), m_preset->currentData().toString());
+    });
+    connect(m_winBtn, &QPushButton::clicked, this, [this] { setDisplayMode(false); });
+    connect(m_fullBtn, &QPushButton::clicked, this, [this] { setDisplayMode(true); });
+
+    // 设备列表滚动区
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *container = new QWidget;
+    m_list = new QVBoxLayout(container);
+    m_list->setContentsMargins(0, 0, 0, 0);
+    m_list->setSpacing(8);
+    m_list->addStretch(1);
+    scroll->setWidget(container);
+    root->addWidget(scroll, 1);
+
+    // 底部极简状态条（仅在配对/连接进行时显示）
+    m_status = new QLabel;
+    m_status->setObjectName(QStringLiteral("dim"));
+    m_status->setVisible(false);
+    root->addWidget(m_status);
+}
+
+void DevicesPage::setDisplayMode(bool fullscreen)
+{
+    m_fullscreen = fullscreen;
+    setProp(m_winBtn, "active", !fullscreen);
+    setProp(m_fullBtn, "active", fullscreen);
+    QSettings ui;
+    ui.setValue(QStringLiteral("stream/fullscreen"), fullscreen);
+}
+
+QString DevicesPage::currentPreset() const
+{
+    return m_preset->currentData().toString();
+}
+
+bool DevicesPage::isFullscreen() const
+{
+    return m_fullscreen;
+}
+
+void DevicesPage::setStatus(const QString &text)
+{
+    m_status->setText(text);
+    m_status->setVisible(!text.isEmpty());
+}
+
+void DevicesPage::clearDevices()
+{
+    while (m_list->count() > 1) {
+        QLayoutItem *item = m_list->takeAt(0);
+        if (auto *w = item->widget())
+            w->deleteLater();
+        delete item;
+    }
+}
+
+void DevicesPage::setDevices(const QList<Device> &devices)
+{
+    clearDevices();
+    for (const Device &d : devices)
+        addCard(d);
+
+    if (devices.isEmpty()) {
+        auto *empty = new QLabel(QStringLiteral("暂无其他设备"));
+        empty->setObjectName(QStringLiteral("dim"));
+        empty->setAlignment(Qt::AlignCenter);
+        m_list->insertWidget(0, empty);
+    }
+}
+
+void DevicesPage::addCard(const Device &d)
+{
+    auto *card = new QFrame;
+    card->setObjectName(QStringLiteral("card"));
+
+    auto *row = new QHBoxLayout(card);
+    row->setContentsMargins(14, 11, 12, 11);
+    row->setSpacing(10);
+
+    auto *info = new QVBoxLayout;
+    info->setSpacing(4);
+
+    auto *topLine = new QHBoxLayout;
+    topLine->setSpacing(8);
+    auto *name = new QLabel(d.host);
+    QFont nf = name->font();
+    nf.setBold(true);
+    nf.setPixelSize(13);
+    name->setFont(nf);
+    topLine->addWidget(name);
+
+    if (!d.os.isEmpty()) {
+        auto *osBadge = new QLabel(d.os.toUpper());
+        osBadge->setObjectName(QStringLiteral("osBadge"));
+        osBadge->setFont(monoFont(10));
+        topLine->addWidget(osBadge);
+    }
+
+    auto *ipLbl = new QLabel(d.ip);
+    ipLbl->setObjectName(QStringLiteral("dim"));
+    ipLbl->setFont(monoFont(11));
+    topLine->addWidget(ipLbl);
+    topLine->addStretch(1);
+    info->addLayout(topLine);
+
+    QString stText;
+    const char *tone = "offline";
+    if (!d.online) {
+        stText = QStringLiteral("● 离线");
+    } else if (d.direct) {
+        stText = d.endpoint.isEmpty() ? QStringLiteral("● 直连")
+                                      : QStringLiteral("● 直连 · %1").arg(d.endpoint);
+        tone = "online";
+    } else {
+        stText = d.endpoint.isEmpty() ? QStringLiteral("● 中继")
+                                      : QStringLiteral("● 中继 · %1").arg(d.endpoint);
+        tone = "relay";
+    }
+    auto *stLbl = new QLabel(stText);
+    stLbl->setFont(monoFont(11));
+    ThemeManager::setTone(stLbl, tone);
+    info->addWidget(stLbl);
+
+    row->addLayout(info, 1);
+
+    auto *pairBtn = new QPushButton(QStringLiteral("配对"));
+    pairBtn->setEnabled(d.online);
+    connect(pairBtn, &QPushButton::clicked, this, [this, ip = d.ip] { emit pairRequested(ip); });
+
+    auto *connBtn = new QPushButton(QStringLiteral("连接"));
+    connBtn->setObjectName(QStringLiteral("primary"));
+    connBtn->setEnabled(d.online);
+    connect(connBtn, &QPushButton::clicked, this, [this, ip = d.ip] { emit connectRequested(ip); });
+
+    row->addWidget(pairBtn);
+    row->addWidget(connBtn);
+
+    m_list->insertWidget(m_list->count() - 1, card);
+}
+
+// ==================== HostPage ====================
+
+HostPage::HostPage(QWidget *parent)
+    : QWidget(parent)
+{
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(20, 18, 20, 14);
+    root->setSpacing(14);
+
+    auto *top = new QHBoxLayout;
+    auto *heading = new QLabel(QStringLiteral("本机被控"));
+    heading->setObjectName(QStringLiteral("title"));
+    m_switch = new ToggleSwitch;
+    connect(m_switch, &QAbstractButton::toggled, this, [this](bool on) {
+        if (!m_syncing)
+            emit allowToggled(on);
+    });
+    top->addWidget(heading);
+    top->addStretch(1);
+    top->addWidget(m_switch);
+    root->addLayout(top);
+
+    // 3 格紧凑状态卡片
+    auto *stats = new QHBoxLayout;
+    stats->setSpacing(10);
+
+    auto makeStat = [](const QString &k, QLabel *&valOut, bool mono) {
+        auto *card = new QFrame;
+        card->setObjectName(QStringLiteral("card"));
+        auto *lay = new QVBoxLayout(card);
+        lay->setContentsMargins(14, 12, 14, 12);
+        lay->setSpacing(4);
+        auto *kl = new QLabel(k);
+        kl->setObjectName(QStringLiteral("tag"));
+        valOut = new QLabel(QStringLiteral("—"));
+        if (mono)
+            valOut->setFont(monoFont(12));
+        QFont vf = valOut->font();
+        vf.setBold(true);
+        valOut->setFont(vf);
+        lay->addWidget(kl);
+        lay->addWidget(valOut);
+        return card;
+    };
+
+    QLabel *encLbl = nullptr;
+    stats->addWidget(makeStat(QStringLiteral("服务"), m_serviceState, false), 1);
+    stats->addWidget(makeStat(QStringLiteral("本机 IP"), m_selfIp, true), 1);
+    stats->addWidget(makeStat(QStringLiteral("编码器"), encLbl, true), 1);
+    encLbl->setText(platformEncoderLabel());
+    root->addLayout(stats);
+    root->addStretch(1);
+}
+
+void HostPage::setHostRunning(bool on)
+{
+    m_syncing = true;
+    m_switch->setChecked(on);
+    m_syncing = false;
+    m_serviceState->setText(on ? QStringLiteral("运行中") : QStringLiteral("已暂停"));
+    ThemeManager::setTone(m_serviceState, on ? "online" : "muted");
+}
+
+void HostPage::setSwitchEnabled(bool enabled)
+{
+    m_switch->setEnabled(enabled);
+}
+
+void HostPage::setSelfIp(const QString &ip)
+{
+    m_selfIp->setText(ip.isEmpty() ? QStringLiteral("—") : ip);
+}
+
+// ==================== SettingsPage ====================
+
+SettingsPage::SettingsPage(QWidget *parent)
+    : QWidget(parent)
+{
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(20, 18, 20, 14);
+    root->setSpacing(14);
+
+    auto *heading = new QLabel(QStringLiteral("设置"));
+    heading->setObjectName(QStringLiteral("title"));
+    root->addWidget(heading);
+
+    auto *group = new QFrame;
+    group->setObjectName(QStringLiteral("card"));
+    auto *gLay = new QVBoxLayout(group);
+    gLay->setContentsMargins(14, 6, 14, 6);
+    gLay->setSpacing(0);
+
+    auto addRow = [&](const QString &label, QWidget *right, bool divider) {
+        auto *row = new QHBoxLayout;
+        row->setContentsMargins(0, 10, 0, 10);
+        row->addWidget(new QLabel(label));
+        row->addStretch(1);
+        row->addWidget(right);
+        gLay->addLayout(row);
+        if (divider) {
+            auto *line = new QFrame;
+            line->setObjectName(QStringLiteral("divider"));
+            line->setFixedHeight(1);
+            gLay->addWidget(line);
+        }
+    };
+
+    // 外观皮肤：自动 / 白天 / 黑夜
+    auto *segWrap = new QFrame;
+    segWrap->setObjectName(QStringLiteral("segWrap"));
+    auto *segLay = new QHBoxLayout(segWrap);
+    segLay->setContentsMargins(2, 2, 2, 2);
+    segLay->setSpacing(2);
+    m_autoBtn = new QPushButton(QStringLiteral("自动"));
+    m_lightBtn = new QPushButton(QStringLiteral("白天"));
+    m_darkBtn = new QPushButton(QStringLiteral("黑夜"));
+    for (auto *b : {m_autoBtn, m_lightBtn, m_darkBtn}) {
+        b->setObjectName(QStringLiteral("segBtn"));
+        segLay->addWidget(b);
+    }
+    connect(m_autoBtn, &QPushButton::clicked, this, [] { ThemeManager::instance().setMode(ThemeManager::Mode::Auto); });
+    connect(m_lightBtn, &QPushButton::clicked, this, [] { ThemeManager::instance().setMode(ThemeManager::Mode::Light); });
+    connect(m_darkBtn, &QPushButton::clicked, this, [] { ThemeManager::instance().setMode(ThemeManager::Mode::Dark); });
+    connect(&ThemeManager::instance(), &ThemeManager::modeChanged, this, [this] { syncThemeButtons(); });
+    syncThemeButtons();
+    addRow(QStringLiteral("外观皮肤"), segWrap, true);
+
+    // 关闭窗口最小化到托盘
+    m_traySwitch = new ToggleSwitch;
+    {
+        QSettings ui;
+        m_traySwitch->setChecked(ui.value(QStringLiteral("ui/minimizeToTray"), true).toBool());
+    }
+    connect(m_traySwitch, &QAbstractButton::toggled, this, [](bool on) {
+        QSettings ui;
+        ui.setValue(QStringLiteral("ui/minimizeToTray"), on);
+    });
+    addRow(QStringLiteral("关闭窗口最小化到托盘"), m_traySwitch, true);
+
+    // 硬件解码
+    auto *dec = new QLabel(QStringLiteral("%1 · 自动").arg(platformEncoderLabel()));
+    dec->setObjectName(QStringLiteral("dim"));
+    dec->setFont(monoFont(11));
+    addRow(QStringLiteral("硬件解码"), dec, false);
+
+    root->addWidget(group);
+    root->addStretch(1);
+}
+
+void SettingsPage::syncThemeButtons()
+{
+    const auto m = ThemeManager::instance().mode();
+    setProp(m_autoBtn, "active", m == ThemeManager::Mode::Auto);
+    setProp(m_lightBtn, "active", m == ThemeManager::Mode::Light);
+    setProp(m_darkBtn, "active", m == ThemeManager::Mode::Dark);
+}
+
+bool SettingsPage::minimizeToTray() const
+{
+    return m_traySwitch->isChecked();
+}
+
+// ==================== AuthPage ====================
+
+AuthPage::AuthPage(QWidget *parent)
+    : QWidget(parent)
+{
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(20, 20, 20, 20);
+    outer->addStretch(2);
+
+    auto *center = new QHBoxLayout;
+    center->addStretch(1);
+
+    auto *card = new QFrame;
+    card->setObjectName(QStringLiteral("card"));
+    card->setFixedWidth(300);
+
+    auto *lay = new QVBoxLayout(card);
+    lay->setContentsMargins(20, 20, 20, 20);
+    lay->setSpacing(10);
+
+    auto *title = new QLabel(QStringLiteral("Starlingdesk"));
+    title->setObjectName(QStringLiteral("title"));
+    title->setAlignment(Qt::AlignCenter);
+    lay->addWidget(title);
+
+    auto *segWrap = new QFrame;
+    segWrap->setObjectName(QStringLiteral("segWrap"));
+    auto *segLay = new QHBoxLayout(segWrap);
+    segLay->setContentsMargins(2, 2, 2, 2);
+    segLay->setSpacing(2);
+    m_loginTab = new QPushButton(QStringLiteral("登录"));
+    m_regTab = new QPushButton(QStringLiteral("注册"));
+    m_loginTab->setObjectName(QStringLiteral("segBtn"));
+    m_regTab->setObjectName(QStringLiteral("segBtn"));
+    segLay->addWidget(m_loginTab, 1);
+    segLay->addWidget(m_regTab, 1);
+    lay->addWidget(segWrap);
+
+    m_user = new QLineEdit;
+    m_user->setPlaceholderText(QStringLiteral("账号"));
+    QSettings s;
+    m_user->setText(s.value(QStringLiteral("account/username")).toString());
+
+    m_pass = new QLineEdit;
+    m_pass->setPlaceholderText(QStringLiteral("密码"));
+    m_pass->setEchoMode(QLineEdit::Password);
+
+    m_submit = new QPushButton(QStringLiteral("登录"));
+    m_submit->setObjectName(QStringLiteral("primary"));
+
+    m_hint = new QLabel;
+    m_hint->setWordWrap(true);
+    m_hint->setVisible(false);
+
+    m_back = new QPushButton(QStringLiteral("返回"));
+    m_back->setVisible(false);
+
+    lay->addWidget(m_user);
+    lay->addWidget(m_pass);
+    lay->addWidget(m_submit);
+    lay->addWidget(m_hint);
+    lay->addWidget(m_back);
+
+    center->addWidget(card);
+    center->addStretch(1);
+    outer->addLayout(center);
+    outer->addStretch(3);
+
+    connect(m_loginTab, &QPushButton::clicked, this, [this] { setRegisterMode(false); });
+    connect(m_regTab, &QPushButton::clicked, this, [this] { setRegisterMode(true); });
+    connect(m_submit, &QPushButton::clicked, this, &AuthPage::submit);
+    connect(m_pass, &QLineEdit::returnPressed, this, &AuthPage::submit);
+    connect(m_back, &QPushButton::clicked, this, &AuthPage::backRequested);
+
+    setRegisterMode(false);
+}
+
+void AuthPage::setRegisterMode(bool reg)
+{
+    m_registerMode = reg;
+    setProp(m_loginTab, "active", !reg);
+    setProp(m_regTab, "active", reg);
+    m_submit->setText(reg ? QStringLiteral("注册") : QStringLiteral("登录"));
+}
+
+void AuthPage::submit()
+{
+    const QString u = m_user->text().trimmed();
+    const QString p = m_pass->text();
+    if (u.isEmpty() || p.isEmpty()) {
+        setHint(QStringLiteral("请输入账号和密码"), "error");
+        return;
+    }
+    setBusy(true, m_registerMode ? QStringLiteral("注册中…") : QStringLiteral("接入中…"));
+    if (m_registerMode)
+        emit registerRequested(u, p);
+    else
+        emit loginRequested(u, p);
+}
+
+void AuthPage::setBusy(bool busy, const QString &text)
+{
+    m_submit->setEnabled(!busy);
+    m_loginTab->setEnabled(!busy);
+    m_regTab->setEnabled(!busy);
+    m_submit->setText(busy ? text : (m_registerMode ? QStringLiteral("注册") : QStringLiteral("登录")));
+    if (!busy)
+        setHint(QString());
+}
+
+void AuthPage::setHint(const QString &text, const char *tone)
+{
+    m_hint->setText(text);
+    m_hint->setVisible(!text.isEmpty());
+    ThemeManager::setTone(m_hint, tone);
+}
+
+void AuthPage::setBackVisible(bool visible)
+{
+    m_back->setVisible(visible);
+}
+
+bool AuthPage::isBusy() const
+{
+    return !m_submit->isEnabled();
+}

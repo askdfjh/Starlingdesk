@@ -1,25 +1,24 @@
 #include "MainWindow.h"
 
+#include "Pages.h"
 #include "Pairing.h"
 #include "SunshineHost.h"
 #include "Tailnet.h"
 #include "ThemeManager.h"
+#include "ToggleSwitch.h"
 
 #include <QAction>
 #include <QApplication>
-#include <QCheckBox>
 #include <QCloseEvent>
-#include <QComboBox>
 #include <QCoreApplication>
-#include <QFont>
+#include <QFontDatabase>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
-#include <QLineEdit>
 #include <QMenu>
 #include <QProcess>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QSettings>
 #include <QSharedPointer>
 #include <QStackedWidget>
@@ -31,21 +30,18 @@
 
 namespace {
 
-// 页序：设备列表是第 0 页，登录页是第 1 页（与 addWidget 顺序一致）
-constexpr int kDevicePage = 0;
-constexpr int kLoginPage = 1;
+constexpr int kDevicesIdx = 0;
+constexpr int kHostIdx = 1;
+constexpr int kSettingsIdx = 2;
+constexpr int kAuthIdx = 3;
 
-QLabel *makeLabel(const QString &text, const QString &name = QString(), int px = 0)
+void setActiveProp(QPushButton *btn, bool active)
 {
-    auto *label = new QLabel(text);
-    if (!name.isEmpty())
-        label->setObjectName(name);
-    if (px > 0) {
-        QFont f = label->font();
-        f.setPixelSize(px);
-        label->setFont(f);
+    btn->setProperty("active", active);
+    if (QStyle *st = btn->style()) {
+        st->unpolish(btn);
+        st->polish(btn);
     }
-    return label;
 }
 
 } // namespace
@@ -54,171 +50,123 @@ MainWindow::MainWindow(QWidget *parent)
     : QWidget(parent)
 {
     setWindowTitle(QStringLiteral("Starlingdesk"));
-    resize(560, 660);
+    resize(740, 540);
+    setMinimumSize(620, 440);
 
-    auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    m_pages = new QStackedWidget;
-    outer->addWidget(m_pages);
+    auto *root = new QHBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
-    // ---------- 页 1：设备列表 ----------
-    auto *page = new QWidget;
-    auto *root = new QVBoxLayout(page);
-    root->setContentsMargins(18, 16, 18, 14);
-    root->setSpacing(12);
+    // ---------- 左侧纤细导航栏 ----------
+    m_sidebar = new QFrame;
+    m_sidebar->setObjectName(QStringLiteral("sidebar"));
+    m_sidebar->setFixedWidth(184);
 
-    auto *head = new QVBoxLayout;
-    head->setSpacing(3);
-    auto *title = makeLabel(QStringLiteral("Starlingdesk"), QStringLiteral("title"), 22);
-    m_account = makeLabel(QStringLiteral("正在读取…"), QStringLiteral("dim"));
-    m_local = makeLabel(QString(), QStringLiteral("dim"));
-    auto *headRow = new QHBoxLayout;
-    headRow->addWidget(title);
-    headRow->addStretch(1);
-    auto *relogin = new QPushButton(QStringLiteral("重新登录"));
-    connect(relogin, &QPushButton::clicked, this, [this] {
-        // 已入网但本机没有配对口令（例如旧版升级）时，用这个入口刷新一次
-        m_manualLogin = true;
-        m_loginBack->setVisible(true);
-        m_loginHint->setText(QStringLiteral("输入当前账号密码，刷新本机配对口令"));
-        ThemeManager::setTone(m_loginHint, "muted");
-        showLoginPage();
-    });
-    headRow->addWidget(relogin);
-    head->addLayout(headRow);
-    head->addWidget(m_account);
-    head->addWidget(m_local);
-    root->addLayout(head);
+    auto *sideLay = new QVBoxLayout(m_sidebar);
+    sideLay->setContentsMargins(10, 14, 10, 12);
+    sideLay->setSpacing(4);
 
-    auto *bar = new QHBoxLayout;
-    bar->addWidget(makeLabel(QStringLiteral("设备"), QStringLiteral("dim")));
-    bar->addStretch(1);
-
-    m_preset = new QComboBox;
-    m_preset->addItem(QStringLiteral("1080p60 · 8M"), QStringLiteral("1080"));
-    m_preset->addItem(QStringLiteral("2K60 · 20M"), QStringLiteral("1440"));
-    m_preset->addItem(QStringLiteral("4K60 · 40M"), QStringLiteral("4k"));
-    m_fullscreen = new QCheckBox(QStringLiteral("全屏"));
-    {
-        QSettings ui;
-        const QString preset = ui.value(QStringLiteral("stream/preset"), QStringLiteral("1440")).toString();
-        const int idx = m_preset->findData(preset);
-        m_preset->setCurrentIndex(idx < 0 ? 1 : idx);
-        m_fullscreen->setChecked(ui.value(QStringLiteral("stream/fullscreen"), true).toBool());
+    m_navDevices = new QPushButton(QStringLiteral("设备"));
+    m_navHost = new QPushButton(QStringLiteral("被控"));
+    m_navSettings = new QPushButton(QStringLiteral("设置"));
+    for (auto *b : {m_navDevices, m_navHost, m_navSettings}) {
+        b->setObjectName(QStringLiteral("navBtn"));
+        b->setCursor(Qt::PointingHandCursor);
+        sideLay->addWidget(b);
     }
-    connect(m_preset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
-        QSettings ui;
-        ui.setValue(QStringLiteral("stream/preset"), m_preset->currentData().toString());
+    sideLay->addStretch(1);
+
+    // 底部：允许被控开关 + 账号/IP 胶囊
+    auto *hostRow = new QHBoxLayout;
+    hostRow->setContentsMargins(6, 4, 4, 6);
+    hostRow->addWidget(new QLabel(QStringLiteral("允许被控")));
+    hostRow->addStretch(1);
+    m_sideHostSwitch = new ToggleSwitch;
+    hostRow->addWidget(m_sideHostSwitch);
+    sideLay->addLayout(hostRow);
+
+    auto *accCard = new QPushButton;
+    accCard->setObjectName(QStringLiteral("accountCard"));
+    accCard->setCursor(Qt::PointingHandCursor);
+    auto *accLay = new QVBoxLayout(accCard);
+    accLay->setContentsMargins(10, 8, 10, 8);
+    accLay->setSpacing(2);
+    m_sideAccount = new QLabel(QStringLiteral("● 连接中…"));
+    ThemeManager::setTone(m_sideAccount, "muted");
+    m_sideIp = new QLabel(QStringLiteral("—"));
+    m_sideIp->setObjectName(QStringLiteral("tag"));
+    QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    mono.setPixelSize(11);
+    m_sideIp->setFont(mono);
+    accLay->addWidget(m_sideAccount);
+    accLay->addWidget(m_sideIp);
+    sideLay->addWidget(accCard);
+
+    root->addWidget(m_sidebar);
+
+    // ---------- 右侧页面栈 ----------
+    m_pages = new QStackedWidget;
+    m_devicesPage = new DevicesPage;
+    m_hostPage = new HostPage;
+    m_settingsPage = new SettingsPage;
+    m_authPage = new AuthPage;
+
+    m_pages->addWidget(m_devicesPage);  // 0
+    m_pages->addWidget(m_hostPage);     // 1
+    m_pages->addWidget(m_settingsPage); // 2
+    m_pages->addWidget(m_authPage);     // 3
+    root->addWidget(m_pages, 1);
+
+    // 导航连接
+    connect(m_navDevices, &QPushButton::clicked, this, [this] { switchPage(kDevicesIdx); });
+    connect(m_navHost, &QPushButton::clicked, this, [this] { switchPage(kHostIdx); });
+    connect(m_navSettings, &QPushButton::clicked, this, [this] { switchPage(kSettingsIdx); });
+    connect(accCard, &QPushButton::clicked, this, [this] {
+        m_manualLogin = true;
+        m_authPage->setBackVisible(true);
+        m_authPage->setHint(QString());
+        switchPage(kAuthIdx);
     });
-    connect(m_fullscreen, &QCheckBox::toggled, this, [](bool on) {
-        QSettings ui;
-        ui.setValue(QStringLiteral("stream/fullscreen"), on);
+
+    // 页面事件
+    connect(m_devicesPage, &DevicesPage::refreshRequested, this, &MainWindow::refresh);
+    connect(m_devicesPage, &DevicesPage::pairRequested, this, &MainWindow::pairWith);
+    connect(m_devicesPage, &DevicesPage::connectRequested, this, &MainWindow::connectTo);
+    connect(m_hostPage, &HostPage::allowToggled, this, &MainWindow::onAllowToggled);
+    connect(m_sideHostSwitch, &QAbstractButton::toggled, this, &MainWindow::onAllowToggled);
+
+    connect(m_authPage, &AuthPage::loginRequested, this, [this](const QString &u, const QString &p) {
+        m_net->login(u, p);
     });
-    bar->addWidget(m_preset);
-    bar->addWidget(m_fullscreen);
-
-    auto *refreshBtn = new QPushButton(QStringLiteral("刷新"));
-    connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refresh);
-    bar->addWidget(refreshBtn);
-    root->addLayout(bar);
-
-    auto *scroll = new QScrollArea;
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    auto *host = new QWidget;
-    m_list = new QVBoxLayout(host);
-    m_list->setContentsMargins(0, 0, 0, 0);
-    m_list->setSpacing(8);
-    m_list->addStretch(1);
-    scroll->setWidget(host);
-    root->addWidget(scroll, 1);
-
-    auto *foot = new QHBoxLayout;
-    m_allow = new QCheckBox(QStringLiteral("允许本机被控"));
-    connect(m_allow, &QCheckBox::toggled, this, &MainWindow::onAllowToggled);
-    m_status = makeLabel(QString(), QStringLiteral("dim"));
-    foot->addWidget(m_allow);
-    foot->addStretch(1);
-    foot->addWidget(m_status);
-    root->addLayout(foot);
-
-    m_pages->addWidget(page);
-
-    // ---------- 页 1：登录（账号不存在时，这一步即完成注册） ----------
-    auto *loginPage = new QWidget;
-    auto *loginLay = new QVBoxLayout(loginPage);
-    loginLay->setContentsMargins(18, 16, 18, 14);
-    loginLay->setSpacing(12);
-    loginLay->addStretch(2);
-
-    auto *loginBox = new QVBoxLayout;
-    loginBox->setSpacing(10);
-    loginBox->addWidget(makeLabel(QStringLiteral("Starlingdesk"), QStringLiteral("title"), 26));
-    loginBox->addWidget(makeLabel(QStringLiteral("登录后，同账号的设备自动互相可见"),
-                                  QStringLiteral("dim")));
-
-    m_userEdit = new QLineEdit;
-    m_userEdit->setPlaceholderText(QStringLiteral("账号"));
-    m_passEdit = new QLineEdit;
-    m_passEdit->setPlaceholderText(QStringLiteral("密码"));
-    m_passEdit->setEchoMode(QLineEdit::Password);
-
-    m_loginBtn = new QPushButton(QStringLiteral("登录"));
-    m_loginBtn->setObjectName(QStringLiteral("primary"));
-
-    m_registerBtn = new QPushButton(QStringLiteral("注册新账号"));
-
-    m_loginHint = makeLabel(QStringLiteral("首次使用请点「注册新账号」"), QStringLiteral("dim"));
-    m_loginHint->setWordWrap(true);
-
-    m_loginBack = new QPushButton(QStringLiteral("返回设备列表"));
-    m_loginBack->setVisible(false);
-    connect(m_loginBack, &QPushButton::clicked, this, [this] {
+    connect(m_authPage, &AuthPage::registerRequested, this, [this](const QString &u, const QString &p) {
+        m_net->registerAndLogin(u, p);
+    });
+    connect(m_authPage, &AuthPage::backRequested, this, [this] {
         m_manualLogin = false;
-        m_loginBack->setVisible(false);
+        m_authPage->setBackVisible(false);
+        switchPage(kDevicesIdx);
         refresh();
     });
 
-    loginBox->addWidget(m_userEdit);
-    loginBox->addWidget(m_passEdit);
-    loginBox->addWidget(m_loginBtn);
-    loginBox->addWidget(m_registerBtn);
-    loginBox->addWidget(m_loginHint);
-    loginBox->addWidget(m_loginBack);
-    loginLay->addLayout(loginBox);
-    loginLay->addStretch(3);
-
-    m_pages->addWidget(loginPage);
-    m_pages->setCurrentWidget(loginPage);
-
-    QSettings settings;
-    m_userEdit->setText(settings.value(QStringLiteral("account/username")).toString());
-
+    // 后端服务
     m_net = new Tailnet(this);
     connect(m_net, &Tailnet::loginFinished, this, [this](bool ok, const QString &error) {
-        m_loginBtn->setEnabled(true);
-        m_loginBtn->setText(QStringLiteral("登录"));
-        m_registerBtn->setEnabled(true);
-        m_registerBtn->setText(QStringLiteral("注册新账号"));
+        m_authPage->setBusy(false);
         if (ok) {
-            m_loginHint->clear();
             m_manualLogin = false;
-            m_loginBack->setVisible(false);
+            m_authPage->setBackVisible(false);
+            switchPage(kDevicesIdx);
             refresh();
         } else if (!error.isEmpty()) {
-            ThemeManager::setTone(m_loginHint, "error");
-            m_loginHint->setText(error);
+            m_authPage->setHint(error, "error");
         }
     });
     connect(m_net, &Tailnet::refreshed, this, &MainWindow::onTailnetRefreshed);
-    connect(m_loginBtn, &QPushButton::clicked, this, &MainWindow::onLoginClicked);
-    connect(m_registerBtn, &QPushButton::clicked, this, &MainWindow::onRegisterClicked);
-    connect(m_passEdit, &QLineEdit::returnPressed, this, &MainWindow::onLoginClicked);
 
     m_pairing = new Pairing(this);
-    connect(m_pairing, &Pairing::progress, this, &MainWindow::setStatus);
+    connect(m_pairing, &Pairing::progress, m_devicesPage, &DevicesPage::setStatus);
     connect(m_pairing, &Pairing::finished, this, [this](bool ok, const QString &detail) {
-        setStatus(detail);
+        m_devicesPage->setStatus(detail);
         if (!ok)
             qWarning().noquote() << "配对失败:" << detail;
     });
@@ -227,148 +175,48 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_host, &SunshineHost::changed, this, &MainWindow::refresh);
     connect(m_host, &SunshineHost::toggleFinished, this,
             [this](bool on, bool ok, const QString &error) {
-        m_allow->setEnabled(true);
-        m_toggling = true;
-        m_allow->setChecked(on && ok);
-        m_toggling = false;
-        if (m_trayAllow) {
-            m_trayAllow->setEnabled(true);
-            m_trayAllow->setChecked(on && ok);
-        }
-        if (!on) {
-            setStatus(QStringLiteral("已关闭被控"));
-        } else if (ok) {
-            setStatus(QStringLiteral("已开启被控"));
-        } else {
-            setStatus(QStringLiteral("被控未能启动：%1")
-                          .arg(error.isEmpty() ? QStringLiteral("见日志") : error));
-        }
+        syncHostUi(on && ok, true);
+        if (!on)
+            m_devicesPage->setStatus(QStringLiteral("已关闭被控"));
+        else if (ok)
+            m_devicesPage->setStatus(QString());
+        else
+            m_devicesPage->setStatus(QStringLiteral("被控未能启动：%1")
+                                         .arg(error.isEmpty() ? QStringLiteral("见日志") : error));
         refresh();
     });
+
     setupTray();
+    switchPage(kAuthIdx);
 
-    // 首次探测放事件循环里跑：窗口先显示，起守护进程/被控不会把启动拖成白屏
     QTimer::singleShot(0, this, &MainWindow::refresh);
-
     auto *timer = new QTimer(this);
     timer->setInterval(4000);
     connect(timer, &QTimer::timeout, this, &MainWindow::refresh);
     timer->start();
 }
 
-void MainWindow::onLoginClicked()
+void MainWindow::switchPage(int index)
 {
-    const QString user = m_userEdit->text().trimmed();
-    const QString pass = m_passEdit->text();
-    if (user.isEmpty() || pass.isEmpty()) {
-        ThemeManager::setTone(m_loginHint, "error");
-        m_loginHint->setText(QStringLiteral("请输入账号和密码"));
-        return;
+    m_pages->setCurrentIndex(index);
+    m_sidebar->setVisible(index != kAuthIdx);
+    setActiveProp(m_navDevices, index == kDevicesIdx);
+    setActiveProp(m_navHost, index == kHostIdx);
+    setActiveProp(m_navSettings, index == kSettingsIdx);
+}
+
+void MainWindow::syncHostUi(bool on, bool enabled)
+{
+    m_toggling = true;
+    m_sideHostSwitch->setEnabled(enabled);
+    m_sideHostSwitch->setChecked(on);
+    m_hostPage->setSwitchEnabled(enabled);
+    m_hostPage->setHostRunning(on);
+    if (m_trayAllow) {
+        m_trayAllow->setEnabled(enabled);
+        m_trayAllow->setChecked(on);
     }
-    m_loginBtn->setEnabled(false);
-    m_loginBtn->setText(QStringLiteral("接入中…"));
-    m_registerBtn->setEnabled(false);
-    ThemeManager::setTone(m_loginHint, "muted");
-    m_loginHint->setText(QStringLiteral("正在接入…"));
-    m_net->login(user, pass);
-}
-
-void MainWindow::onRegisterClicked()
-{
-    const QString user = m_userEdit->text().trimmed();
-    const QString pass = m_passEdit->text();
-    if (user.isEmpty() || pass.isEmpty()) {
-        ThemeManager::setTone(m_loginHint, "error");
-        m_loginHint->setText(QStringLiteral("请输入账号和密码"));
-        return;
-    }
-    m_loginBtn->setEnabled(false);
-    m_registerBtn->setEnabled(false);
-    m_registerBtn->setText(QStringLiteral("注册中…"));
-    ThemeManager::setTone(m_loginHint, "muted");
-    m_loginHint->setText(QStringLiteral("正在创建账号…"));
-    m_net->registerAndLogin(user, pass);
-}
-
-void MainWindow::showDevicePage()
-{
-    if (m_pages->currentIndex() != kDevicePage)
-        m_pages->setCurrentIndex(kDevicePage);
-}
-
-void MainWindow::showLoginPage()
-{
-    // 节点身份失效/被移除时要能回到登录页，否则界面永远停在旧设备列表
-    if (m_pages->currentIndex() != kLoginPage)
-        m_pages->setCurrentIndex(kLoginPage);
-}
-
-void MainWindow::setStatus(const QString &text)
-{
-    if (m_status)
-        m_status->setText(text);
-}
-
-void MainWindow::clearDevices()
-{
-    while (m_list->count() > 1) {
-        QLayoutItem *item = m_list->takeAt(0);
-        if (auto *w = item->widget())
-            w->deleteLater();
-        delete item;
-    }
-}
-
-void MainWindow::addCard(const QString &hostName, const QString &os, const QString &ip,
-                         bool online, bool direct, const QString &endpoint)
-{
-    auto *card = new QFrame;
-    card->setObjectName(QStringLiteral("card"));
-
-    auto *lay = new QVBoxLayout(card);
-    lay->setContentsMargins(16, 12, 12, 12);
-    lay->setSpacing(6);
-
-    auto *top = new QHBoxLayout;
-    top->setSpacing(8);
-    auto *name = makeLabel(hostName, QString(), 15);
-    QFont f = name->font();
-    f.setBold(true);
-    name->setFont(f);
-    top->addWidget(name);
-    if (!os.isEmpty())
-        top->addWidget(makeLabel(os.toUpper(), QStringLiteral("tag")));
-    top->addStretch(1);
-
-    auto *pair = new QPushButton(QStringLiteral("配对"));
-    pair->setEnabled(online);
-    connect(pair, &QPushButton::clicked, this, [this, ip] { pairWith(ip); });
-    top->addWidget(pair);
-
-    auto *link = new QPushButton(QStringLiteral("连接"));
-    link->setObjectName(QStringLiteral("primary"));
-    link->setEnabled(online);
-    connect(link, &QPushButton::clicked, this, [this, ip] { connectTo(ip); });
-    top->addWidget(link);
-
-    lay->addLayout(top);
-
-    QString text;
-    const char *tone = "offline";
-    if (!online) {
-        text = QStringLiteral("%1    离线").arg(ip);
-    } else if (direct) {
-        text = QStringLiteral("%1    在线 · 直连 %2").arg(ip, endpoint);
-        tone = "online";
-    } else {
-        text = QStringLiteral("%1    在线 · 中继 %2").arg(ip, endpoint);
-        tone = "relay";
-    }
-    auto *addr = makeLabel(text, QStringLiteral("dim"));
-    ThemeManager::setTone(addr, tone);
-    lay->addWidget(addr);
-
-    m_list->insertWidget(m_list->count() - 1, card);
+    m_toggling = false;
 }
 
 void MainWindow::refresh()
@@ -379,39 +227,32 @@ void MainWindow::refresh()
 void MainWindow::onTailnetRefreshed(const TailnetState &st)
 {
     if (!st.ok) {
-        clearDevices();
+        m_devicesPage->clearDevices();
         m_lastSignature.clear();
         const QString err = st.error.isEmpty() ? QStringLiteral("网络层未就绪") : st.error;
-        m_account->setText(QStringLiteral("● %1").arg(err));
-        ThemeManager::setTone(m_account, "error");
-        m_local->clear();
-        // 首次启动就失败时还停在登录页，错误要显示在这里，不能藏进隐藏的设备页
-        if (m_pages->currentIndex() == kLoginPage && m_loginBtn->isEnabled()) {
-            ThemeManager::setTone(m_loginHint, "error");
-            m_loginHint->setText(err);
-        }
+        m_sideAccount->setText(QStringLiteral("● %1").arg(err));
+        ThemeManager::setTone(m_sideAccount, "error");
+        m_sideIp->setText(QStringLiteral("—"));
+        if (m_pages->currentIndex() == kAuthIdx && !m_authPage->isBusy())
+            m_authPage->setHint(err, "error");
         return;
     }
 
-    // 未注册过节点（或身份失效）就停在登录页；已注册（Running/Starting）直接进设备列表
     const bool needsLogin = st.backend == QStringLiteral("NeedsLogin")
         || st.backend == QStringLiteral("Stopped");
     if (needsLogin) {
         m_hostAuto = false;
         m_manualLogin = false;
-        m_loginBack->setVisible(false);
-        clearDevices();
+        m_authPage->setBackVisible(false);
+        m_devicesPage->clearDevices();
         m_lastSignature.clear();
-        showLoginPage();
-        ThemeManager::setTone(m_loginHint, "muted");
-        if (m_loginBtn->isEnabled() && m_loginHint->text().isEmpty())
-            m_loginHint->setText(QStringLiteral("首次使用请点「注册新账号」"));
+        switchPage(kAuthIdx);
         return;
     }
-    if (!m_manualLogin)
-        showDevicePage();
 
-    // 设备列表签名：内容没变就不重建卡片，4 秒轮询不再闪烁、丢焦点
+    if (!m_manualLogin && m_pages->currentIndex() == kAuthIdx)
+        switchPage(kDevicesIdx);
+
     QStringList sig{st.backend, st.login, st.selfHost, st.selfIp};
     for (const Device &d : st.devices)
         sig << d.host << d.os << d.ip << d.endpoint
@@ -422,39 +263,20 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
     const bool running = st.backend == QStringLiteral("Running");
     if (signature != m_lastSignature) {
         m_lastSignature = signature;
-        clearDevices();
-
-        m_account->setText(running ? QStringLiteral("● 已接入 %1").arg(st.login)
-                                   : QStringLiteral("● 正在接入…"));
-        ThemeManager::setTone(m_account, running ? "online" : "relay");
-        m_local->setText(QStringLiteral("本机 %1 · %2").arg(st.selfHost, st.selfIp));
-
-        for (const Device &d : st.devices)
-            addCard(d.host, d.os, d.ip, d.online, d.direct, d.endpoint);
-        if (st.devices.isEmpty()) {
-            auto *empty = makeLabel(QStringLiteral("当前账号下暂无其他设备\n在另一台电脑登录同一账号后会自动出现"),
-                                    QStringLiteral("dim"));
-            empty->setAlignment(Qt::AlignCenter);
-            empty->setWordWrap(true);
-            m_list->insertWidget(m_list->count() - 1, empty);
-        }
+        m_sideAccount->setText(running ? QStringLiteral("● %1").arg(st.login)
+                                       : QStringLiteral("● 接入中…"));
+        ThemeManager::setTone(m_sideAccount, running ? "online" : "relay");
+        m_sideIp->setText(st.selfIp.isEmpty() ? QStringLiteral("—") : st.selfIp);
+        m_hostPage->setSelfIp(st.selfIp);
+        m_devicesPage->setDevices(st.devices);
     }
 
-    // 被控进程状态可能独立变化（崩溃/手动停），同步勾选框；切换过程中不要来回改
     const bool hostOn = m_host->running();
-    if (!m_host->busy() && m_allow->isChecked() != hostOn) {
-        m_toggling = true;
-        m_allow->setChecked(hostOn);
-        m_toggling = false;
-        if (m_trayAllow)
-            m_trayAllow->setChecked(hostOn);
-    }
+    if (!m_host->busy() && m_sideHostSwitch->isChecked() != hostOn)
+        syncHostUi(hostOn, true);
 
-    // 接入成功后自动开启被控，装完打开就能被别人连
     if (running && !m_hostAuto && !hostOn && !m_host->busy()) {
-        m_toggling = true;
-        m_allow->setChecked(true);
-        m_toggling = false;
+        syncHostUi(true, true);
         onAllowToggled(true);
     }
 }
@@ -463,12 +285,11 @@ void MainWindow::connectTo(const QString &ip)
 {
     const QString moonlight = findTool(QStringLiteral("moonlight"));
     if (moonlight.isEmpty()) {
-        setStatus(QStringLiteral("缺少 moonlight 组件"));
+        m_devicesPage->setStatus(QStringLiteral("缺少 moonlight 组件"));
         return;
     }
 
-    QSettings ui;
-    const QString preset = ui.value(QStringLiteral("stream/preset"), QStringLiteral("1440")).toString();
+    const QString preset = m_devicesPage->currentPreset();
     QString resolution = QStringLiteral("--1440");
     QString bitrate = QStringLiteral("20000");
     if (preset == QStringLiteral("1080")) {
@@ -478,9 +299,8 @@ void MainWindow::connectTo(const QString &ip)
         resolution = QStringLiteral("--4K");
         bitrate = QStringLiteral("40000");
     }
-    const bool fullscreen = ui.value(QStringLiteral("stream/fullscreen"), true).toBool();
 
-    setStatus(QStringLiteral("正在连接 %1 …").arg(ip));
+    m_devicesPage->setStatus(QStringLiteral("正在连接 %1 …").arg(ip));
     auto *proc = new QProcess(this);
     proc->setProgram(moonlight);
     proc->setArguments({QStringLiteral("stream"), ip, QStringLiteral("Desktop"), resolution,
@@ -488,7 +308,8 @@ void MainWindow::connectTo(const QString &ip)
                         QStringLiteral("--bitrate"), bitrate,
                         QStringLiteral("--absolute-mouse"),
                         QStringLiteral("--display-mode"),
-                        fullscreen ? QStringLiteral("fullscreen") : QStringLiteral("windowed")});
+                        m_devicesPage->isFullscreen() ? QStringLiteral("fullscreen")
+                                                      : QStringLiteral("windowed")});
     proc->setProcessChannelMode(QProcess::MergedChannels);
 
     auto output = QSharedPointer<QByteArray>::create();
@@ -499,7 +320,7 @@ void MainWindow::connectTo(const QString &ip)
     });
     connect(proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart)
-            setStatus(QStringLiteral("串流组件启动失败"));
+            m_devicesPage->setStatus(QStringLiteral("串流组件启动失败"));
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc, output, ip](int code, QProcess::ExitStatus) {
@@ -509,10 +330,10 @@ void MainWindow::connectTo(const QString &ip)
                 QString::fromUtf8(*output).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
             const QString last = lines.isEmpty() ? QString() : lines.last().trimmed();
             qWarning().noquote() << "串流退出" << code << last;
-            setStatus(QStringLiteral("串流失败：%1")
-                          .arg(last.isEmpty() ? QStringLiteral("见日志") : last));
+            m_devicesPage->setStatus(QStringLiteral("串流失败：%1")
+                                         .arg(last.isEmpty() ? QStringLiteral("见日志") : last));
         } else {
-            setStatus(QStringLiteral("已断开 %1").arg(ip));
+            m_devicesPage->setStatus(QString());
         }
     });
     proc->start();
@@ -527,24 +348,15 @@ void MainWindow::onAllowToggled(bool on)
 {
     if (m_toggling)
         return;
-    // 用户（或自动流程）已经做过选择，别在定时刷新里反复自动纠回去/重试
     m_hostAuto = true;
-    if (m_trayAllow)
-        m_trayAllow->setChecked(on);
 
     if (m_host->busy()) {
-        m_toggling = true;
-        m_allow->setChecked(m_host->running());
-        m_toggling = false;
-        if (m_trayAllow)
-            m_trayAllow->setChecked(m_allow->isChecked());
+        syncHostUi(m_host->running(), true);
         return;
     }
 
-    m_allow->setEnabled(false);
-    if (m_trayAllow)
-        m_trayAllow->setEnabled(false);
-    setStatus(on ? QStringLiteral("正在启动被控…") : QStringLiteral("正在停止被控…"));
+    syncHostUi(on, false);
+    m_devicesPage->setStatus(on ? QStringLiteral("正在启动被控…") : QStringLiteral("正在停止被控…"));
     m_host->setEnabled(on);
 }
 
@@ -567,21 +379,18 @@ void MainWindow::setupTray()
     m_tray = new QSystemTrayIcon(icon, this);
     m_tray->setToolTip(QStringLiteral("Starlingdesk"));
     auto *menu = new QMenu(this);
-    QAction *show = menu->addAction(QStringLiteral("显示主窗口"));
-    connect(show, &QAction::triggered, this, [this] {
+    QAction *showAct = menu->addAction(QStringLiteral("显示主窗口"));
+    connect(showAct, &QAction::triggered, this, [this] {
         showNormal();
         raise();
         activateWindow();
     });
-    m_trayAllow = menu->addAction(QStringLiteral("允许本机被控"));
+    m_trayAllow = menu->addAction(QStringLiteral("允许被控"));
     m_trayAllow->setCheckable(true);
-    m_trayAllow->setChecked(m_allow->isChecked());
-    connect(m_trayAllow, &QAction::triggered, this, [this](bool on) {
-        if (m_allow->isChecked() != on)
-            m_allow->setChecked(on); // 统一走 onAllowToggled
-    });
-    QAction *quit = menu->addAction(QStringLiteral("退出 Starlingdesk"));
-    connect(quit, &QAction::triggered, this, [this] {
+    m_trayAllow->setChecked(m_sideHostSwitch->isChecked());
+    connect(m_trayAllow, &QAction::triggered, this, &MainWindow::onAllowToggled);
+    QAction *quitAct = menu->addAction(QStringLiteral("退出 Starlingdesk"));
+    connect(quitAct, &QAction::triggered, this, [this] {
         m_quitting = true;
         qApp->quit();
     });
@@ -599,8 +408,7 @@ void MainWindow::setupTray()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
-    // 关窗口只是收进托盘；被控端要继续跑，随时还能被远程连
-    if (!m_quitting && m_tray && m_tray->isVisible()) {
+    if (!m_quitting && m_settingsPage->minimizeToTray() && m_tray && m_tray->isVisible()) {
         hide();
         e->ignore();
         return;

@@ -12,8 +12,11 @@ add_executable(starlingdesk WIN32
     main.cpp
     MainWindow.cpp
     MainWindow.h
+    Pages.cpp
+    Pages.h
     ThemeManager.cpp
     ThemeManager.h
+    ToggleSwitch.h
     Tailnet.cpp
     Tailnet.h
     Pairing.cpp
