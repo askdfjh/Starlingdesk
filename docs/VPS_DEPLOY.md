@@ -267,6 +267,58 @@ https://sd.example.com:8443 {
 
    > 调试也可额外传 `RD_AUTHKEY="<headscale-preauth-key>"` 临时跳过 `authd` 直接测试 Headscale 入网。
 
+### 写入本机配置与分发给其他电脑
+
+公开空包本身不带服务器地址，首次启动会停在「连接服务器」页。部署收尾（人工或 AI 助手）可以直接把地址写进本机配置，装完打开就是注册/登录页。
+
+**本机配置路径**
+
+| 平台 | 路径 |
+| --- | --- |
+| Linux | `~/.config/Starlingdesk/server.conf` |
+| Windows | `%APPDATA%\Starlingdesk\server.conf` |
+| macOS | `~/Library/Application Support/Starlingdesk/server.conf` |
+
+文件内容只有一行（把 `https://sd.example.com:8443` 换成你的 `PUBLIC_URL`）：
+
+```text
+server=https://sd.example.com:8443
+```
+
+写入命令：
+
+```bash
+# Linux
+mkdir -p ~/.config/Starlingdesk
+printf 'server=https://sd.example.com:8443\n' > ~/.config/Starlingdesk/server.conf
+chmod 600 ~/.config/Starlingdesk/server.conf
+```
+
+```powershell
+# Windows（PowerShell）
+$dir = Join-Path $env:APPDATA 'Starlingdesk'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Set-Content -Path (Join-Path $dir 'server.conf') -Value 'server=https://sd.example.com:8443' -Encoding ascii
+```
+
+```bash
+# macOS
+mkdir -p ~/Library/Application\ Support/Starlingdesk
+printf 'server=https://sd.example.com:8443\n' > ~/Library/Application\ Support/Starlingdesk/server.conf
+chmod 600 ~/Library/Application\ Support/Starlingdesk/server.conf
+```
+
+**分发给其他电脑**
+
+其他电脑同样先装公开空包，然后不用手动输地址：
+
+1. 在第一台已连上的电脑打开「设置 → 服务器」，点「导出配置」。
+2. 弹窗里可填 4–8 位提取密码：留空导出明文 `starlingdesk.conf`；填写则导出加密文件（PBKDF2-HMAC-SHA256 派生 + HMAC 完整性校验，密码错误或文件被改动会被直接拒绝）。
+3. 把 `starlingdesk.conf` 通过微信发给对方，对方直接把它拖进 Starlingdesk 的「连接服务器」页即可完成连接；加密文件会先弹框索要提取密码。
+4. 也可以先点「粘贴」把地址填进输入框，再点「连接服务器」，效果相同。
+
+> 导出的配置文件只含服务器地址（预留 `invite=` 字段），不含账号、令牌或任何私钥。
+
 ## 6. 验收清单
 
 1. `curl -sS https://sd.example.com:8443/authd/v1/health` 返回 `200` 与 `{"status":"pass"}`。

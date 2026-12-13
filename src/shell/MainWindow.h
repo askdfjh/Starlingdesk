@@ -50,6 +50,15 @@ private:
     void connectResolved(const QString &ip, const QString &uniqueId);
     void launchStream(const QString &ip);
 
+    // 服务器配置导入/切换
+    void showConnectServerPage();
+    void handleConfigFile(const QString &path);
+    void handleServerText(const QString &text);
+    void connectServer(const QString &rawUrl);
+    bool hasAccountSession() const;
+    void clearAccountSession();
+    void applyServerConfig(const QString &server);
+
     QFrame *m_sidebar = nullptr;
     NavButton *m_navDevices = nullptr;
     NavButton *m_navHost = nullptr;
@@ -68,6 +77,7 @@ private:
     DeviceIdentity *m_identity = nullptr;
     SunshineHost *m_host = nullptr;
     QNetworkAccessManager *m_probe = nullptr;
+    QNetworkAccessManager *m_health = nullptr;
     QSystemTrayIcon *m_tray = nullptr;
     QAction *m_trayAllow = nullptr;
 

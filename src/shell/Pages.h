@@ -6,6 +6,9 @@
 #include <QWidget>
 
 class QComboBox;
+class QDragEnterEvent;
+class QDragLeaveEvent;
+class QDropEvent;
 class QFrame;
 class QLabel;
 class QLineEdit;
@@ -80,16 +83,25 @@ class SettingsPage : public QWidget {
 public:
     explicit SettingsPage(QWidget *parent = nullptr);
 
+    void setServerUrl(const QString &url);
+
+signals:
+    void switchServerRequested();
+
 private:
     void syncThemeButtons();
+    void exportConfig();
+    void copyServerUrl();
 
     QPushButton *m_autoBtn = nullptr;
     QPushButton *m_lightBtn = nullptr;
     QPushButton *m_darkBtn = nullptr;
     ToggleSwitch *m_tray = nullptr;
+    QLabel *m_serverValue = nullptr;
+    QString m_serverUrl;
 };
 
-// ---------- 4. 登录 / 注册页 ----------
+// ---------- 4. 登录 / 注册 / 连接服务器页 ----------
 class AuthPage : public QWidget {
     Q_OBJECT
 public:
@@ -100,14 +112,28 @@ public:
     void setBackVisible(bool visible);
     bool isBusy() const;
 
+    // 两态：未配置时显示“连接服务器”，已配置时显示注册/登录
+    void setServerState(bool configured, const QString &serverDisplay);
+    void setServerAddress(const QString &url);
+
 signals:
     void loginRequested(const QString &user, const QString &pass);
     void registerRequested(const QString &user, const QString &pass);
     void backRequested();
+    void configFileDropped(const QString &localPath);
+    void serverTextDropped(const QString &text);
+    void serverConnectRequested(const QString &rawUrl);
+    void switchServerRequested();
+
+protected:
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragLeaveEvent(QDragLeaveEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
 
 private:
     void setRegisterMode(bool reg);
     void submit();
+    void setDropActive(bool on);
 
     QPushButton *m_loginTab = nullptr;
     QPushButton *m_regTab = nullptr;
@@ -117,4 +143,13 @@ private:
     QPushButton *m_back = nullptr;
     QLabel *m_hint = nullptr;
     bool m_registerMode = false;
+
+    QFrame *m_dropZone = nullptr;
+    QLineEdit *m_serverEdit = nullptr;
+    QWidget *m_serverActions = nullptr;
+    QPushButton *m_connectBtn = nullptr;
+    QWidget *m_authBox = nullptr;
+    QWidget *m_serverFoot = nullptr;
+    QLabel *m_serverLabel = nullptr;
+    bool m_configured = true;
 };

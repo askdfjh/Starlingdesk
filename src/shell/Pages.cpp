@@ -2,20 +2,35 @@
 
 #include "Icons.h"
 #include "PlatformPermissions.h"
+#include "ServerConfig.h"
 #include "ThemeManager.h"
 #include "ToggleSwitch.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
+#include <QCursor>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFile>
+#include <QFileDialog>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QMimeData>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QStyle>
+#include <QToolTip>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace {
@@ -423,6 +438,38 @@ SettingsPage::SettingsPage(QWidget *parent)
     heading->setObjectName(QStringLiteral("title"));
     root->addWidget(heading);
 
+    // 服务器：当前地址 + 导出/复制/切换
+    auto *serverGroup = new QFrame;
+    serverGroup->setObjectName(QStringLiteral("card"));
+    auto *sLay = new QVBoxLayout(serverGroup);
+    sLay->setContentsMargins(14, 12, 14, 12);
+    sLay->setSpacing(10);
+
+    auto *serverTop = new QHBoxLayout;
+    serverTop->addWidget(new QLabel(QStringLiteral("服务器")));
+    serverTop->addStretch(1);
+    m_serverValue = new QLabel(QStringLiteral("未配置"));
+    m_serverValue->setObjectName(QStringLiteral("dim"));
+    m_serverValue->setFont(monoFont(11));
+    m_serverValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    serverTop->addWidget(m_serverValue);
+    sLay->addLayout(serverTop);
+
+    auto *serverBtns = new QHBoxLayout;
+    serverBtns->setSpacing(6);
+    auto *exportBtn = new QPushButton(QStringLiteral("导出配置"));
+    auto *copyBtn = new QPushButton(QStringLiteral("复制地址"));
+    auto *switchBtn = new QPushButton(QStringLiteral("切换服务器"));
+    for (auto *b : {exportBtn, copyBtn, switchBtn})
+        serverBtns->addWidget(b);
+    serverBtns->addStretch(1);
+    connect(exportBtn, &QPushButton::clicked, this, &SettingsPage::exportConfig);
+    connect(copyBtn, &QPushButton::clicked, this, &SettingsPage::copyServerUrl);
+    connect(switchBtn, &QPushButton::clicked, this, &SettingsPage::switchServerRequested);
+    sLay->addLayout(serverBtns);
+
+    root->addWidget(serverGroup);
+
     auto *group = new QFrame;
     group->setObjectName(QStringLiteral("card"));
     auto *gLay = new QVBoxLayout(group);
@@ -491,11 +538,88 @@ void SettingsPage::syncThemeButtons()
     setProp(m_darkBtn, "active", m == ThemeManager::Mode::Dark);
 }
 
+void SettingsPage::setServerUrl(const QString &url)
+{
+    m_serverUrl = url;
+    const QString display = ServerConfig::serverDisplay(url);
+    m_serverValue->setText(display.isEmpty() ? QStringLiteral("未配置") : display);
+    m_serverValue->setToolTip(url);
+}
+
+void SettingsPage::copyServerUrl()
+{
+    if (m_serverUrl.isEmpty()) {
+        QToolTip::showText(QCursor::pos(), QStringLiteral("尚未配置服务器"), this);
+        return;
+    }
+    QApplication::clipboard()->setText(m_serverUrl);
+    QToolTip::showText(QCursor::pos(), QStringLiteral("已复制"), this);
+}
+
+void SettingsPage::exportConfig()
+{
+    if (m_serverUrl.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("导出配置"),
+                                 QStringLiteral("尚未配置服务器"));
+        return;
+    }
+
+    bool ok = false;
+    const QString pass = QInputDialog::getText(
+        this, QStringLiteral("导出配置"),
+        QStringLiteral("提取密码（留空则明文导出；发给他人建议设 4–8 位提取码）"),
+        QLineEdit::Password, QString(), &ok);
+    if (!ok)
+        return;
+
+    QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    if (desktop.isEmpty())
+        desktop = QDir::homePath();
+    QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("保存配置文件"),
+        QDir(desktop).absoluteFilePath(QStringLiteral("starlingdesk.conf")),
+        QStringLiteral("配置文件 (*.conf)"));
+    if (path.isEmpty())
+        return;
+    if (!path.endsWith(QStringLiteral(".conf"), Qt::CaseInsensitive))
+        path += QStringLiteral(".conf");
+
+    ParsedServerConfig cfg;
+    cfg.server = m_serverUrl;
+    QString error;
+    const QByteArray data = ServerConfig::encryptConfig(cfg, pass, &error);
+    if (data.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("导出配置"),
+                             error.isEmpty() ? QStringLiteral("导出失败") : error);
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, QStringLiteral("导出配置"),
+                             QStringLiteral("无法写入文件：%1").arg(file.errorString()));
+        return;
+    }
+    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    const bool written = file.write(data) == data.size();
+    file.close();
+    if (!written) {
+        QMessageBox::warning(this, QStringLiteral("导出配置"),
+                             QStringLiteral("写入文件失败：%1").arg(file.errorString()));
+        return;
+    }
+    QMessageBox::information(
+        this, QStringLiteral("导出配置"),
+        QStringLiteral("已导出到：\n%1").arg(path));
+}
+
 // ==================== AuthPage ====================
 
 AuthPage::AuthPage(QWidget *parent)
     : QWidget(parent)
 {
+    setAcceptDrops(true);
+
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(20, 20, 20, 20);
     outer->addStretch(2);
@@ -516,6 +640,47 @@ AuthPage::AuthPage(QWidget *parent)
     title->setAlignment(Qt::AlignCenter);
     lay->addWidget(title);
 
+    // ---------- 未配置态：拖拽导入 / 填地址 ----------
+    m_dropZone = new QFrame;
+    m_dropZone->setObjectName(QStringLiteral("dropZone"));
+    m_dropZone->setMinimumHeight(76);
+    auto *dzLay = new QVBoxLayout(m_dropZone);
+    dzLay->setContentsMargins(12, 12, 12, 12);
+    dzLay->setSpacing(4);
+    auto *dzText = new QLabel(QStringLiteral("把 starlingdesk.conf 从微信拖到这里"));
+    dzText->setAlignment(Qt::AlignCenter);
+    dzText->setWordWrap(true);
+    auto *dzSub = new QLabel(QStringLiteral("也可以粘贴服务器地址"));
+    dzSub->setObjectName(QStringLiteral("dim"));
+    dzSub->setAlignment(Qt::AlignCenter);
+    QFont dzFont = dzSub->font();
+    dzFont.setPixelSize(11);
+    dzSub->setFont(dzFont);
+    dzLay->addWidget(dzText);
+    dzLay->addWidget(dzSub);
+
+    m_serverEdit = new QLineEdit;
+    m_serverEdit->setPlaceholderText(QStringLiteral("https://sd.example.com:8443"));
+
+    m_serverActions = new QWidget;
+    auto *actLay = new QHBoxLayout(m_serverActions);
+    actLay->setContentsMargins(0, 0, 0, 0);
+    actLay->setSpacing(6);
+    auto *pasteBtn = new QPushButton(QStringLiteral("粘贴"));
+    auto *pickBtn = new QPushButton(QStringLiteral("选择文件"));
+    actLay->addWidget(pasteBtn);
+    actLay->addWidget(pickBtn);
+    actLay->addStretch(1);
+
+    m_connectBtn = new QPushButton(QStringLiteral("连接服务器"));
+    m_connectBtn->setObjectName(QStringLiteral("primary"));
+
+    // ---------- 已配置态：注册 / 登录 ----------
+    m_authBox = new QWidget;
+    auto *authLay = new QVBoxLayout(m_authBox);
+    authLay->setContentsMargins(0, 0, 0, 0);
+    authLay->setSpacing(10);
+
     auto *segWrap = new QFrame;
     segWrap->setObjectName(QStringLiteral("segWrap"));
     auto *segLay = new QHBoxLayout(segWrap);
@@ -529,7 +694,7 @@ AuthPage::AuthPage(QWidget *parent)
     m_regTab->setFocusPolicy(Qt::NoFocus);
     segLay->addWidget(m_loginTab, 1);
     segLay->addWidget(m_regTab, 1);
-    lay->addWidget(segWrap);
+    authLay->addWidget(segWrap);
 
     m_user = new QLineEdit;
     m_user->setPlaceholderText(QStringLiteral("账号"));
@@ -543,6 +708,28 @@ AuthPage::AuthPage(QWidget *parent)
     m_submit = new QPushButton(QStringLiteral("登录"));
     m_submit->setObjectName(QStringLiteral("primary"));
 
+    authLay->addWidget(m_user);
+    authLay->addWidget(m_pass);
+    authLay->addWidget(m_submit);
+
+    // ---------- 已配置态底部：当前服务器 + 切换 ----------
+    m_serverFoot = new QWidget;
+    auto *footLay = new QHBoxLayout(m_serverFoot);
+    footLay->setContentsMargins(0, 0, 0, 0);
+    footLay->setSpacing(4);
+    m_serverLabel = new QLabel;
+    m_serverLabel->setObjectName(QStringLiteral("dim"));
+    QFont svFont = m_serverLabel->font();
+    svFont.setPixelSize(11);
+    m_serverLabel->setFont(svFont);
+    auto *switchBtn = new QPushButton(QStringLiteral("切换服务器"));
+    switchBtn->setObjectName(QStringLiteral("linkBtn"));
+    switchBtn->setCursor(Qt::PointingHandCursor);
+    footLay->addStretch(1);
+    footLay->addWidget(m_serverLabel);
+    footLay->addWidget(switchBtn);
+    footLay->addStretch(1);
+
     m_hint = new QLabel;
     m_hint->setWordWrap(true);
     m_hint->setVisible(false);
@@ -550,9 +737,12 @@ AuthPage::AuthPage(QWidget *parent)
     m_back = new QPushButton(QStringLiteral("返回"));
     m_back->setVisible(false);
 
-    lay->addWidget(m_user);
-    lay->addWidget(m_pass);
-    lay->addWidget(m_submit);
+    lay->addWidget(m_dropZone);
+    lay->addWidget(m_serverEdit);
+    lay->addWidget(m_serverActions);
+    lay->addWidget(m_connectBtn);
+    lay->addWidget(m_authBox);
+    lay->addWidget(m_serverFoot);
     lay->addWidget(m_hint);
     lay->addWidget(m_back);
 
@@ -566,8 +756,35 @@ AuthPage::AuthPage(QWidget *parent)
     connect(m_submit, &QPushButton::clicked, this, &AuthPage::submit);
     connect(m_pass, &QLineEdit::returnPressed, this, &AuthPage::submit);
     connect(m_back, &QPushButton::clicked, this, &AuthPage::backRequested);
+    connect(pasteBtn, &QPushButton::clicked, this, [this] {
+        const QString text = QApplication::clipboard()->text().trimmed();
+        if (text.isEmpty()) {
+            setHint(QStringLiteral("剪贴板里没有地址"), "muted");
+            return;
+        }
+        m_serverEdit->setText(text);
+        setHint(QStringLiteral("点“连接服务器”继续"), "muted");
+    });
+    connect(pickBtn, &QPushButton::clicked, this, [this] {
+        QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (dir.isEmpty())
+            dir = QDir::homePath();
+        const QString path = QFileDialog::getOpenFileName(
+            this, QStringLiteral("选择服务器配置"), dir,
+            QStringLiteral("配置文件 (*.conf);;所有文件 (*)"));
+        if (!path.isEmpty())
+            emit configFileDropped(path);
+    });
+    connect(m_connectBtn, &QPushButton::clicked, this, [this] {
+        emit serverConnectRequested(m_serverEdit->text());
+    });
+    connect(m_serverEdit, &QLineEdit::returnPressed, this, [this] {
+        emit serverConnectRequested(m_serverEdit->text());
+    });
+    connect(switchBtn, &QPushButton::clicked, this, &AuthPage::switchServerRequested);
 
     setRegisterMode(false);
+    setServerState(true, QString());
 }
 
 void AuthPage::setRegisterMode(bool reg)
@@ -598,6 +815,10 @@ void AuthPage::setBusy(bool busy, const QString &text)
     m_submit->setEnabled(!busy);
     m_loginTab->setEnabled(!busy);
     m_regTab->setEnabled(!busy);
+    m_connectBtn->setEnabled(!busy);
+    m_serverEdit->setEnabled(!busy);
+    m_serverActions->setEnabled(!busy);
+    m_connectBtn->setText(busy && !text.isEmpty() ? text : QStringLiteral("连接服务器"));
     m_submit->setText(busy ? text : (m_registerMode ? QStringLiteral("注册") : QStringLiteral("登录")));
     if (!busy)
         setHint(QString());
@@ -618,4 +839,83 @@ void AuthPage::setBackVisible(bool visible)
 bool AuthPage::isBusy() const
 {
     return !m_submit->isEnabled();
+}
+
+void AuthPage::setServerState(bool configured, const QString &serverDisplayText)
+{
+    m_configured = configured;
+    m_dropZone->setVisible(!configured);
+    m_serverEdit->setVisible(!configured);
+    m_serverActions->setVisible(!configured);
+    m_connectBtn->setVisible(!configured);
+    m_authBox->setVisible(configured);
+    m_serverFoot->setVisible(configured);
+    m_serverLabel->setText(serverDisplayText);
+    m_serverLabel->setToolTip(serverDisplayText);
+}
+
+void AuthPage::setServerAddress(const QString &url)
+{
+    m_serverEdit->setText(url);
+}
+
+void AuthPage::setDropActive(bool on)
+{
+    if (m_dropZone->property("dropActive").toBool() == on)
+        return;
+    m_dropZone->setProperty("dropActive", on);
+    if (QStyle *st = m_dropZone->style()) {
+        st->unpolish(m_dropZone);
+        st->polish(m_dropZone);
+    }
+}
+
+void AuthPage::dragEnterEvent(QDragEnterEvent *e)
+{
+    const QMimeData *mime = e->mimeData();
+    if (!mime || (!mime->hasUrls() && !mime->hasText())) {
+        e->ignore();
+        return;
+    }
+    e->acceptProposedAction();
+    setDropActive(true);
+    if (m_configured)
+        setHint(QStringLiteral("松开导入服务器配置"), "muted");
+}
+
+void AuthPage::dragLeaveEvent(QDragLeaveEvent *)
+{
+    setDropActive(false);
+    if (m_configured && m_hint->text() == QStringLiteral("松开导入服务器配置"))
+        setHint(QString());
+}
+
+void AuthPage::dropEvent(QDropEvent *e)
+{
+    setDropActive(false);
+    const QMimeData *mime = e->mimeData();
+    if (!mime) {
+        e->ignore();
+        return;
+    }
+    if (mime->hasUrls()) {
+        const QList<QUrl> urls = mime->urls();
+        for (const QUrl &url : urls) {
+            const QString path = url.toLocalFile();
+            if (url.isLocalFile() && !path.isEmpty()) {
+                e->acceptProposedAction();
+                emit configFileDropped(path);
+                return;
+            }
+        }
+    }
+    if (mime->hasText()) {
+        const QString text = mime->text().trimmed();
+        if (!text.isEmpty()) {
+            e->acceptProposedAction();
+            emit serverTextDropped(text);
+            return;
+        }
+    }
+    e->ignore();
 }

@@ -1,5 +1,7 @@
 #include "Tailnet.h"
 
+#include "ServerConfig.h"
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
@@ -40,27 +42,25 @@ QString exeSuffix()
 #endif
 }
 
-// 控制面与账号服务地址。节点身份本身落盘在各机器上，这里只是入口 URL，不算凭据。
-// 自建部署：把真实地址写进 private/server-url.txt，构建脚本会作为
-// RD_DEFAULT_LOGIN_SERVER 宏注入；也可运行时用 RD_LOGIN_SERVER 覆盖。
-#ifndef RD_DEFAULT_LOGIN_SERVER
-#define RD_DEFAULT_LOGIN_SERVER "https://your-server.example.com:8443"
-#endif
-const char *kLoginServer = RD_DEFAULT_LOGIN_SERVER;
-
+// 控制面与账号服务地址：环境变量（调试）→ 本机 server.conf（导入或 AI 部署写入）
+// → 编译期注入（私有包）。占位域名在 ServerConfig 里视为未配置。
 QString loginServer()
 {
-    const QString v = qEnvironmentVariable("RD_LOGIN_SERVER");
-    return v.isEmpty() ? QString::fromLatin1(kLoginServer) : v;
+    const QString v = qEnvironmentVariable("RD_LOGIN_SERVER").trimmed();
+    if (!v.isEmpty())
+        return v;
+    return ServerConfig::loadConfiguredServerUrl();
 }
 
 } // namespace
 
-// 账号服务入口；仅调试时可用 RD_AUTHD/RD_LOGIN_SERVER 指到本地服务，不进安装包
+// 账号服务入口；RD_AUTHD/RD_LOGIN_SERVER 仅用于调试，不进安装包
 QString authdUrl()
 {
-    const QString v = qEnvironmentVariable("RD_AUTHD");
-    return v.isEmpty() ? QString::fromLatin1(kLoginServer) : v;
+    const QString v = qEnvironmentVariable("RD_AUTHD").trimmed();
+    if (!v.isEmpty())
+        return v;
+    return ServerConfig::loadConfiguredServerUrl();
 }
 
 // 私网（100.64.x.x）请求统一走这里：系统代理会把私网地址劫持出去，必须显式禁用
@@ -119,6 +119,9 @@ Tailnet::Tailnet(QObject *parent)
     , m_daemon(findTool(QStringLiteral("tailscaled")))
     , m_auth(new QNetworkAccessManager(this))
 {
+    // 换机器/AI 部署时可能把 server.conf 放在程序旁边，首次启动自动接管到配置目录
+    ServerConfig::importBundledServerConfig();
+
     m_statusTimer = new QTimer(this);
     m_statusTimer->setSingleShot(true);
     connect(m_statusTimer, &QTimer::timeout, this, [this] {
@@ -260,6 +263,13 @@ void Tailnet::shutdown()
         }
         proc->deleteLater();
     }
+}
+
+void Tailnet::logout()
+{
+    // 切换服务器前清掉本机 tailscale 登录态，避免旧账号的节点身份被带到新服务器
+    if (!m_cli.isEmpty())
+        QProcess::startDetached(m_cli, cliArgs({QStringLiteral("logout")}));
 }
 
 void Tailnet::requestRefresh()
@@ -459,6 +469,10 @@ void Tailnet::login(const QString &user, const QString &password)
 {
     if (m_loggingIn)
         return;
+    if (qEnvironmentVariableIsEmpty("RD_AUTHKEY") && authdUrl().isEmpty()) {
+        emit loginFinished(false, QStringLiteral("尚未配置服务器"));
+        return;
+    }
 
     // 调试通道：设置了 RD_AUTHKEY 就跳过账号服务，直接用该密钥接入
     const QString debugKey = qEnvironmentVariable("RD_AUTHKEY");
@@ -480,6 +494,10 @@ void Tailnet::registerAndLogin(const QString &user, const QString &password)
 {
     if (m_loggingIn)
         return;
+    if (qEnvironmentVariableIsEmpty("RD_AUTHKEY") && authdUrl().isEmpty()) {
+        emit loginFinished(false, QStringLiteral("尚未配置服务器"));
+        return;
+    }
 
     // 调试通道同样跳过账号服务
     const QString debugKey = qEnvironmentVariable("RD_AUTHKEY");

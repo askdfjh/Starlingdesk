@@ -129,11 +129,17 @@ LAUNCH
 chmod 755 "$PKG/usr/bin/starlingdesk"
 
 # ---- 网络层常驻服务 ----
-# 私有部署：真实控制面地址只从 private/server-url.txt 读取，公共仓库里是占位符
-LOGIN_SERVER="https://your-server.example.com:8443"
+# 私有部署：真实控制面地址只从 private/server-url.txt 读取，公共仓库里不写死地址。
+# 没有该文件时照常打“无配置空包”：开机重连不带 --login-server，沿用
+# tailscaled.state 里记录的真实控制面，首启由用户在客户端里连接服务器。
+LOGIN_SERVER=""
+PRIVATE_LOGIN_SERVER=0
 if [ -f "$ROOT/private/server-url.txt" ]; then
     LOGIN_SERVER="$(tr -d '[:space:]' < "$ROOT/private/server-url.txt")"
+    PRIVATE_LOGIN_SERVER=1
     log "注入私有服务器地址（private/server-url.txt）"
+else
+    log "未找到 private/server-url.txt：本次构建无配置空包（首启在客户端连接服务器）"
 fi
 
 cat > "$PKG/lib/systemd/system/starlingdesk-tailscaled.service" <<'UNIT'
@@ -167,14 +173,20 @@ Requires=starlingdesk-tailscaled.service
 Type=oneshot
 # 无人值守：节点身份落盘后，开机静默重连，不需要任何凭据。
 # 首次注册不在这里发生——用户在程序里登录账号时完成，安装包不含任何密钥。
-ExecStart=/bin/sh -c '[ -s /var/lib/starlingdesk/tailscaled.state ] && /opt/starlingdesk/bin/tailscale --socket=/run/starlingdesk/tailscaled.sock up --login-server=@LOGIN_SERVER@ --hostname=$(hostname -s) --accept-dns=false --accept-routes=false --timeout=30s || true'
+ExecStart=/bin/sh -c '[ -s /var/lib/starlingdesk/tailscaled.state ] && /opt/starlingdesk/bin/tailscale --socket=/run/starlingdesk/tailscaled.sock up@LOGIN_SERVER_ARG@ --hostname=$(hostname -s) --accept-dns=false --accept-routes=false --timeout=30s || true'
 RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-# 占位符单独替换，避免 heredoc 展开 $(hostname -s) 等运行时命令
-sed -i "s|@LOGIN_SERVER@|$LOGIN_SERVER|" "$PKG/lib/systemd/system/starlingdesk-netup.service"
+# 占位符单独替换，避免 heredoc 展开 $(hostname -s) 等运行时命令；
+# 空包不带 --login-server，私有包注入真实地址
+if [ "$PRIVATE_LOGIN_SERVER" = 1 ]; then
+    sed -i "s|@LOGIN_SERVER_ARG@| --login-server=$LOGIN_SERVER|" \
+        "$PKG/lib/systemd/system/starlingdesk-netup.service"
+else
+    sed -i "s|@LOGIN_SERVER_ARG@||" "$PKG/lib/systemd/system/starlingdesk-netup.service"
+fi
 
 # ---- 路由守卫 ----
 # 系统里若同时装着官方 Tailscale，两边共用 table 52，官方重启会清掉本产品的路由，

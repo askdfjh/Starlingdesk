@@ -387,6 +387,24 @@ QLabel#osBadge {
     border-radius: 4px;
     padding: 1px 5px;
 }
+QFrame#dropZone {
+    background-color: @elevated@;
+    border: 1px dashed @border@;
+    border-radius: 8px;
+}
+QFrame#dropZone[dropActive="true"] {
+    border-color: @accent@;
+    background-color: @accentSoft@;
+}
+QPushButton#linkBtn {
+    background: transparent;
+    border: none;
+    color: @accent@;
+    padding: 2px 4px;
+}
+QPushButton#linkBtn:hover {
+    color: @accentHover@;
+}
 QFrame#divider {
     background-color: @border@;
 }

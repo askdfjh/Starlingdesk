@@ -4,6 +4,7 @@
 #include "Icons.h"
 #include "Pages.h"
 #include "PlatformPermissions.h"
+#include "ServerConfig.h"
 #include "SunshineHost.h"
 #include "Tailnet.h"
 #include "ThemeManager.h"
@@ -14,13 +15,17 @@
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QEvent>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -264,9 +269,26 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_authPage, &AuthPage::backRequested, this, [this] {
         m_manualLogin = false;
         m_authPage->setBackVisible(false);
+        m_authPage->setHint(QString());
+        const QString server = ServerConfig::loadConfiguredServerUrl();
+        if (server.isEmpty()) {
+            // 还没配置服务器时无处可回，留在连接页
+            m_authPage->setServerState(false, QString());
+            switchPage(kAuthIdx);
+            return;
+        }
+        m_authPage->setServerState(true, ServerConfig::serverDisplay(server));
         switchPage(kDevicesIdx);
         refresh();
     });
+
+    // 服务器配置：拖拽/选择文件、粘贴地址、切换服务器
+    connect(m_authPage, &AuthPage::configFileDropped, this, &MainWindow::handleConfigFile);
+    connect(m_authPage, &AuthPage::serverTextDropped, this, &MainWindow::handleServerText);
+    connect(m_authPage, &AuthPage::serverConnectRequested, this, &MainWindow::connectServer);
+    connect(m_authPage, &AuthPage::switchServerRequested, this, &MainWindow::showConnectServerPage);
+    connect(m_settingsPage, &SettingsPage::switchServerRequested, this,
+            &MainWindow::showConnectServerPage);
 
     // 后端服务
     m_net = new Tailnet(this);
@@ -318,6 +340,12 @@ MainWindow::MainWindow(QWidget *parent)
                                          .arg(error.isEmpty() ? QStringLiteral("见日志") : error));
         refresh();
     });
+
+    // 服务器初始状态：私有包或已导入过配置 → 直接注册登录；空包 → 先连接服务器
+    const QString initialServer = ServerConfig::loadConfiguredServerUrl();
+    m_authPage->setServerState(!initialServer.isEmpty(),
+                               ServerConfig::serverDisplay(initialServer));
+    m_settingsPage->setServerUrl(initialServer);
 
     setupTray();
     setupShortcuts();
@@ -422,6 +450,13 @@ void MainWindow::syncHostUi(bool on, bool enabled)
 
 void MainWindow::refresh()
 {
+    if (!ServerConfig::isServerConfigured()) {
+        // 没配服务器时不去启动网络层，避免空包一开局就报“网络层未就绪”
+        m_sideAccount->setText(QStringLiteral("● 未配置服务器"));
+        ThemeManager::setTone(m_sideAccount, "muted");
+        m_sideIp->setText(QStringLiteral("—"));
+        return;
+    }
     m_net->requestRefresh();
 }
 
@@ -456,8 +491,6 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         || st.backend.isEmpty();
     if (needsLogin) {
         m_hostAuto = false;
-        m_manualLogin = false;
-        m_authPage->setBackVisible(false);
         m_devicesPage->clearDevices();
         m_devices.clear();
         m_lastSignature.clear();
@@ -766,4 +799,199 @@ bool MainWindow::event(QEvent *e)
         m_hostPage->refreshPermissions(m_lastNetOk);
     }
     return QWidget::event(e);
+}
+
+// ==================== 服务器配置 ====================
+
+void MainWindow::showConnectServerPage()
+{
+    m_manualLogin = true;
+    m_authPage->setBackVisible(ServerConfig::isServerConfigured());
+    m_authPage->setServerState(false, QString());
+    m_authPage->setServerAddress(ServerConfig::loadConfiguredServerUrl());
+    m_authPage->setHint(QStringLiteral("输入新服务器地址，或拖入配置文件"), "muted");
+    switchPage(kAuthIdx);
+}
+
+void MainWindow::handleConfigFile(const QString &path)
+{
+    QByteArray raw;
+    bool encrypted = false;
+    QString error;
+    if (!ServerConfig::inspectConfigFile(path, &raw, &encrypted, &error)) {
+        m_authPage->setHint(error, "error");
+        return;
+    }
+
+    ParsedServerConfig cfg;
+    if (encrypted) {
+        bool ok = false;
+        const QString pass = QInputDialog::getText(
+            this, QStringLiteral("导入配置"), QStringLiteral("请输入配置文件的提取密码"),
+            QLineEdit::Password, QString(), &ok);
+        if (!ok)
+            return;
+        if (!ServerConfig::decryptConfig(raw, pass, &cfg, &error)) {
+            m_authPage->setHint(error, "error");
+            return;
+        }
+    } else if (!ServerConfig::parsePlainConfig(raw, &cfg, &error)) {
+        m_authPage->setHint(error, "error");
+        return;
+    }
+
+    // 先展示解析出的地址让用户确认，点“连接服务器”才真正落盘
+    m_manualLogin = true;
+    m_authPage->setBackVisible(ServerConfig::isServerConfigured());
+    m_authPage->setServerState(false, QString());
+    m_authPage->setServerAddress(cfg.server);
+    m_authPage->setHint(QStringLiteral("已读取配置：%1，点“连接服务器”继续")
+                            .arg(ServerConfig::serverDisplay(cfg.server)),
+                        "muted");
+    switchPage(kAuthIdx);
+}
+
+void MainWindow::handleServerText(const QString &text)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const QFileInfo info(trimmed);
+    if (info.isFile()) {
+        handleConfigFile(info.absoluteFilePath());
+        return;
+    }
+
+    m_manualLogin = true;
+    m_authPage->setBackVisible(ServerConfig::isServerConfigured());
+    m_authPage->setServerState(false, QString());
+    m_authPage->setServerAddress(trimmed);
+    m_authPage->setHint(QStringLiteral("点“连接服务器”继续"), "muted");
+    switchPage(kAuthIdx);
+}
+
+void MainWindow::connectServer(const QString &rawUrl)
+{
+    QString error;
+    const QString server = ServerConfig::normalizeServerUrl(rawUrl, &error);
+    if (server.isEmpty()) {
+        m_authPage->setHint(error, "error");
+        return;
+    }
+
+    if (server == ServerConfig::loadConfiguredServerUrl() && ServerConfig::isServerConfigured()) {
+        // 地址没变：直接回到注册/登录，不必重复探测
+        m_manualLogin = false;
+        m_authPage->setBackVisible(false);
+        m_authPage->setServerState(true, ServerConfig::serverDisplay(server));
+        m_authPage->setHint(QString());
+        switchPage(kAuthIdx);
+        refresh();
+        return;
+    }
+
+    if (!m_health)
+        m_health = new QNetworkAccessManager(this); // 沿用系统代理，和登录请求一致
+    QNetworkRequest req(QUrl(server + QStringLiteral("/authd/v1/health")));
+    req.setTransferTimeout(5000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::NoLessSafeRedirectPolicy);
+
+    m_authPage->setBusy(true, QStringLiteral("连接中…"));
+    QNetworkReply *reply = m_health->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, server] {
+        reply->deleteLater();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = reply->error();
+        m_authPage->setBusy(false);
+        if (code == 200) {
+            applyServerConfig(server);
+            return;
+        }
+
+        QString msg;
+        if (code > 0) {
+            msg = QStringLiteral("服务器返回 HTTP %1，请确认地址是否正确").arg(code);
+        } else if (err == QNetworkReply::HostNotFoundError) {
+            msg = QStringLiteral("域名解析失败，请检查地址是否拼错");
+        } else if (err == QNetworkReply::SslHandshakeFailedError) {
+            msg = QStringLiteral("证书校验失败，请确认服务器证书可信");
+        } else if (err == QNetworkReply::OperationCanceledError
+                   || err == QNetworkReply::TimeoutError) {
+            msg = QStringLiteral("连接超时，服务器无响应");
+        } else {
+            msg = QStringLiteral("无法连接：%1").arg(reply->errorString());
+        }
+        m_authPage->setHint(msg, "error");
+    });
+}
+
+bool MainWindow::hasAccountSession() const
+{
+    const QSettings settings;
+    if (!settings.value(QStringLiteral("account/token")).toString().isEmpty())
+        return true;
+    if (!settings.value(QStringLiteral("account/pairkey")).toString().isEmpty())
+        return true;
+    return !settings.value(QStringLiteral("identity/devices")).toByteArray().isEmpty();
+}
+
+void MainWindow::clearAccountSession()
+{
+    // 信任名单依赖配对口令，必须在清掉 pairkey 之前落盘
+    if (m_host)
+        m_host->applyTrustedDevices({});
+    if (m_identity)
+        m_identity->setToken(QString());
+    if (m_net)
+        m_net->logout();
+
+    QSettings settings;
+    for (const char *key : {"account/token", "account/token_user", "account/pairkey",
+                            "account/pairkey_user", "identity/devices", "identity/devices_user"}) {
+        settings.remove(QString::fromLatin1(key));
+    }
+    settings.sync();
+
+    m_devices.clear();
+    m_lastSignature.clear();
+    m_devicesPage->clearDevices();
+}
+
+void MainWindow::applyServerConfig(const QString &server)
+{
+    const QString previous = ServerConfig::loadConfiguredServerUrl();
+    if (!previous.isEmpty() && previous != server) {
+        if (hasAccountSession()) {
+            const auto answer = QMessageBox::question(
+                this, QStringLiteral("切换服务器"),
+                QStringLiteral("切换到 %1 将退出当前账号并清理本机信任名单，是否继续？")
+                    .arg(ServerConfig::serverDisplay(server)),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (answer != QMessageBox::Yes) {
+                m_authPage->setHint(QStringLiteral("已取消切换"), "muted");
+                return;
+            }
+        }
+        // 网络层可能还挂着旧服务器的节点身份，切服前一定要退掉
+        clearAccountSession();
+    }
+
+    ParsedServerConfig cfg;
+    cfg.server = server;
+    QString error;
+    if (!ServerConfig::saveLocalServerConfig(cfg, &error)) {
+        m_authPage->setHint(error, "error");
+        return;
+    }
+
+    m_settingsPage->setServerUrl(server);
+    m_manualLogin = false;
+    m_authPage->setBackVisible(false);
+    m_authPage->setServerState(true, ServerConfig::serverDisplay(server));
+    m_authPage->setHint(QStringLiteral("已连接 %1，请登录或注册")
+                            .arg(ServerConfig::serverDisplay(server)),
+                        "muted");
+    switchPage(kAuthIdx);
+    refresh();
 }
