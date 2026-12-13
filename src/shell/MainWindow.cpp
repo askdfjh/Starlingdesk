@@ -16,10 +16,15 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QStackedWidget>
+#include <QStringList>
 #include <QTimer>
 #include <QVBoxLayout>
 
 namespace {
+
+// 页序：设备列表是第 0 页，登录页是第 1 页（与 addWidget 顺序一致）
+constexpr int kDevicePage = 0;
+constexpr int kLoginPage = 1;
 
 QLabel *makeLabel(const QString &text, const QString &name = QString(), int px = 0)
 {
@@ -58,7 +63,20 @@ MainWindow::MainWindow(QWidget *parent)
     auto *title = makeLabel(QStringLiteral("RemoteDesk"), QStringLiteral("title"), 22);
     m_account = makeLabel(QStringLiteral("正在读取…"), QStringLiteral("dim"));
     m_local = makeLabel(QString(), QStringLiteral("dim"));
-    head->addWidget(title);
+    auto *headRow = new QHBoxLayout;
+    headRow->addWidget(title);
+    headRow->addStretch(1);
+    auto *relogin = new QPushButton(QStringLiteral("重新登录"));
+    connect(relogin, &QPushButton::clicked, this, [this] {
+        // 已入网但本机没有配对口令（例如旧版升级）时，用这个入口刷新一次
+        m_manualLogin = true;
+        m_loginBack->setVisible(true);
+        m_loginHint->setStyleSheet(QStringLiteral("color: #8b93a1;"));
+        m_loginHint->setText(QStringLiteral("输入当前账号密码，刷新本机配对口令"));
+        showLoginPage();
+    });
+    headRow->addWidget(relogin);
+    head->addLayout(headRow);
     head->addWidget(m_account);
     head->addWidget(m_local);
     root->addLayout(head);
@@ -93,7 +111,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_pages->addWidget(page);
 
-    // ---------- 页 0：登录（账号不存在时，这一步即完成注册） ----------
+    // ---------- 页 1：登录（账号不存在时，这一步即完成注册） ----------
     auto *loginPage = new QWidget;
     auto *loginLay = new QVBoxLayout(loginPage);
     loginLay->setContentsMargins(18, 16, 18, 14);
@@ -118,10 +136,19 @@ MainWindow::MainWindow(QWidget *parent)
     m_loginHint = makeLabel(QStringLiteral("首次输入的账号密码将直接创建账号"), QStringLiteral("dim"));
     m_loginHint->setWordWrap(true);
 
+    m_loginBack = new QPushButton(QStringLiteral("返回设备列表"));
+    m_loginBack->setVisible(false);
+    connect(m_loginBack, &QPushButton::clicked, this, [this] {
+        m_manualLogin = false;
+        m_loginBack->setVisible(false);
+        refresh();
+    });
+
     loginBox->addWidget(m_userEdit);
     loginBox->addWidget(m_passEdit);
     loginBox->addWidget(m_loginBtn);
     loginBox->addWidget(m_loginHint);
+    loginBox->addWidget(m_loginBack);
     loginLay->addLayout(loginBox);
     loginLay->addStretch(3);
 
@@ -137,6 +164,8 @@ MainWindow::MainWindow(QWidget *parent)
         m_loginBtn->setText(QStringLiteral("登录"));
         if (ok) {
             m_loginHint->clear();
+            m_manualLogin = false;
+            m_loginBack->setVisible(false);
             refresh();
         } else if (!error.isEmpty()) {
             m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
@@ -157,7 +186,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_host = new SunshineHost(this);
     connect(m_host, &SunshineHost::changed, this, &MainWindow::refresh);
 
-    refresh();
+    // 首次探测放事件循环里跑：窗口先显示，起守护进程/被控不会把启动拖成白屏
+    QTimer::singleShot(0, this, &MainWindow::refresh);
 
     auto *timer = new QTimer(this);
     timer->setInterval(4000);
@@ -183,9 +213,15 @@ void MainWindow::onLoginClicked()
 
 void MainWindow::showDevicePage()
 {
-    // 页 0 是设备列表，页 1 是登录页
-    if (m_pages->currentIndex() != 0)
-        m_pages->setCurrentIndex(0);
+    if (m_pages->currentIndex() != kDevicePage)
+        m_pages->setCurrentIndex(kDevicePage);
+}
+
+void MainWindow::showLoginPage()
+{
+    // 节点身份失效/被移除时要能回到登录页，否则界面永远停在旧设备列表
+    if (m_pages->currentIndex() != kLoginPage)
+        m_pages->setCurrentIndex(kLoginPage);
 }
 
 void MainWindow::setStatus(const QString &text)
@@ -258,10 +294,10 @@ void MainWindow::addCard(const QString &hostName, const QString &os, const QStri
 
 void MainWindow::refresh()
 {
-    clearDevices();
-
     const TailnetState st = m_net->refresh();
     if (!st.ok) {
+        clearDevices();
+        m_lastSignature.clear();
         m_account->setText(
             QStringLiteral("● %1")
                 .arg(st.error.isEmpty() ? QStringLiteral("网络层未就绪") : st.error));
@@ -270,36 +306,60 @@ void MainWindow::refresh()
         return;
     }
 
-    // 未注册过节点就停在登录页；已注册（Running/Starting）直接进设备列表
+    // 未注册过节点（或身份失效）就停在登录页；已注册（Running/Starting）直接进设备列表
     const bool needsLogin = st.backend == QStringLiteral("NeedsLogin")
         || st.backend == QStringLiteral("Stopped");
     if (needsLogin) {
+        m_hostAuto = false;
+        m_manualLogin = false;
+        m_loginBack->setVisible(false);
+        clearDevices();
+        m_lastSignature.clear();
+        showLoginPage();
         m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
         if (m_loginBtn->isEnabled() && m_loginHint->text().isEmpty())
             m_loginHint->setText(QStringLiteral("首次输入的账号密码将直接创建账号"));
         return;
     }
-    showDevicePage();
+    if (!m_manualLogin)
+        showDevicePage();
+
+    // 设备列表签名：内容没变就不重建卡片，4 秒轮询不再闪烁、丢焦点
+    QStringList sig{st.backend, st.login, st.selfHost, st.selfIp};
+    for (const Device &d : st.devices)
+        sig << d.host << d.os << d.ip << d.endpoint
+            << (d.online ? QStringLiteral("1") : QStringLiteral("0"))
+            << (d.direct ? QStringLiteral("1") : QStringLiteral("0"));
+    const QString signature = sig.join(QChar(0x1f));
 
     const bool running = st.backend == QStringLiteral("Running");
-    m_account->setText(running ? QStringLiteral("● 已接入 %1").arg(st.login)
-                               : QStringLiteral("● 正在接入…"));
-    m_account->setStyleSheet(running ? QStringLiteral("color: #34D399;")
-                                     : QStringLiteral("color: #F59E0B;"));
-    m_local->setText(QStringLiteral("本机 %1 · %2").arg(st.selfHost, st.selfIp));
+    if (signature != m_lastSignature) {
+        m_lastSignature = signature;
+        clearDevices();
 
-    for (const Device &d : st.devices)
-        addCard(d.host, d.os, d.ip, d.online, d.direct, d.endpoint);
+        m_account->setText(running ? QStringLiteral("● 已接入 %1").arg(st.login)
+                                   : QStringLiteral("● 正在接入…"));
+        m_account->setStyleSheet(running ? QStringLiteral("color: #34D399;")
+                                         : QStringLiteral("color: #F59E0B;"));
+        m_local->setText(QStringLiteral("本机 %1 · %2").arg(st.selfHost, st.selfIp));
 
+        for (const Device &d : st.devices)
+            addCard(d.host, d.os, d.ip, d.online, d.direct, d.endpoint);
+    }
+
+    // 被控进程状态可能独立变化（崩溃/手动停），同步勾选框
     const bool hostOn = m_host->running();
-    m_toggling = true;
-    m_allow->setChecked(hostOn);
-    m_toggling = false;
+    if (m_allow->isChecked() != hostOn) {
+        m_toggling = true;
+        m_allow->setChecked(hostOn);
+        m_toggling = false;
+    }
 
     // 接入成功后自动开启被控，装完打开就能被别人连
     if (running && !m_hostAuto && !hostOn) {
-        m_hostAuto = true;
+        m_toggling = true;
         m_allow->setChecked(true);
+        m_toggling = false;
         onAllowToggled(true);
     }
 }
@@ -328,15 +388,26 @@ void MainWindow::onAllowToggled(bool on)
 {
     if (m_toggling)
         return;
+    // 用户（或自动流程）已经做过选择，别在定时刷新里反复自动纠回去/重试
+    m_hostAuto = true;
 
     setStatus(on ? QStringLiteral("正在启动被控…") : QStringLiteral("正在停止被控…"));
     QCoreApplication::processEvents();
 
-    m_host->setEnabled(on);
-
+    const bool ok = m_host->setEnabled(on);
     const bool now = m_host->running();
+
     m_toggling = true;
     m_allow->setChecked(now);
     m_toggling = false;
-    setStatus(now ? QStringLiteral("已开启被控") : QStringLiteral("已关闭被控"));
+
+    if (!on) {
+        setStatus(QStringLiteral("已关闭被控"));
+    } else if (ok && now) {
+        setStatus(QStringLiteral("已开启被控"));
+    } else {
+        setStatus(QStringLiteral("被控未能启动：%1")
+                      .arg(m_host->lastError().isEmpty() ? QStringLiteral("见日志")
+                                                         : m_host->lastError()));
+    }
 }

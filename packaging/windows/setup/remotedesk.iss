@@ -143,22 +143,6 @@ begin
     Result := R;
 end;
 
-// 生成随机口令（Sunshine Web UI 用，随安装随机，不再写死）
-function RandomToken(Len: Integer): string;
-var
-  Charset: string;
-  I, K: Integer;
-begin
-  Charset := 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-  Randomize();
-  SetLength(Result, Len);
-  for I := 1 to Len do
-  begin
-    K := Random(Length(Charset)) + 1;
-    Result[I] := Charset[K];
-  end;
-end;
-
 // 服务存在且 binPath 指向我们的安装目录时停掉并删除；返回是否为我们的旧服务
 // 只认 binPath 归属，不会误删同名的官方 Tailscale 服务
 function StopOurService(const AName: string): Boolean;
@@ -219,10 +203,10 @@ begin
   Sleep(500);
 end;
 
-// 安装完成：服务注册、端口固定、防火墙放行、Sunshine 随机凭据
+// 安装完成：服务注册、端口固定、防火墙放行
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  App, Tailscaled, Sunshine, CredsFile, Pass: string;
+  App, Tailscaled, Sunshine: string;
 begin
   if CurStep <> ssPostInstall then
     Exit;
@@ -247,9 +231,6 @@ begin
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Ports-TCP dir=in action=allow protocol=TCP localport=47984-48010 enable=yes profile=any');
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Ports-UDP dir=in action=allow protocol=UDP localport=47998-48010 enable=yes profile=any');
 
-  // Sunshine Web UI 凭据：每次安装随机生成，落盘到数据目录（users 可读）
-  Pass := RandomToken(20);
-  CredsFile := ExpandConstant('{commonappdata}') + '\RemoteDesk\sunshine-creds.txt';
-  SaveStringToFile(CredsFile, '用户名: remotedesk' + #13#10 + '口令: ' + Pass + #13#10, False);
-  RunHidden(Sunshine, '--creds remotedesk ' + Pass);
+  // Sunshine Web 凭据不在这里写：口令由账号服务在登录时下发，
+  // 壳启动被控端前用 `sunshine --creds` 写入，安装包内不含任何固定凭据。
 end;

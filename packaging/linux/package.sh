@@ -95,6 +95,13 @@ LAUNCH
 chmod 755 "$PKG/usr/bin/remotedesk"
 
 # ---- 网络层常驻服务 ----
+# 私有部署：真实控制面地址只从 private/server-url.txt 读取，公共仓库里是占位符
+LOGIN_SERVER="https://your-server.example.com:8443"
+if [ -f "$ROOT/private/server-url.txt" ]; then
+    LOGIN_SERVER="$(tr -d '[:space:]' < "$ROOT/private/server-url.txt")"
+    log "注入私有服务器地址（private/server-url.txt）"
+fi
+
 cat > "$PKG/lib/systemd/system/remotedesk-tailscaled.service" <<'UNIT'
 [Unit]
 Description=RemoteDesk 网络层
@@ -125,12 +132,14 @@ Requires=remotedesk-tailscaled.service
 Type=oneshot
 # 无人值守：节点身份落盘后，开机静默重连，不需要任何凭据。
 # 首次注册不在这里发生——用户在程序里登录账号时完成，安装包不含任何密钥。
-ExecStart=/bin/sh -c '[ -s /var/lib/remotedesk/tailscaled.state ] && /opt/remotedesk/bin/tailscale --socket=/run/remotedesk/tailscaled.sock up --login-server=https://your-server.example.com:8443 --hostname=$(hostname -s) --accept-dns=false --accept-routes=false --timeout=30s || true'
+ExecStart=/bin/sh -c '[ -s /var/lib/remotedesk/tailscaled.state ] && /opt/remotedesk/bin/tailscale --socket=/run/remotedesk/tailscaled.sock up --login-server=@LOGIN_SERVER@ --hostname=$(hostname -s) --accept-dns=false --accept-routes=false --timeout=30s || true'
 RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target
 UNIT
+# 占位符单独替换，避免 heredoc 展开 $(hostname -s) 等运行时命令
+sed -i "s|@LOGIN_SERVER@|$LOGIN_SERVER|" "$PKG/lib/systemd/system/remotedesk-netup.service"
 
 # ---- 路由守卫 ----
 # 系统里若同时装着官方 Tailscale，两边共用 table 52，官方重启会清掉本产品的路由，

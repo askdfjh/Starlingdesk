@@ -15,8 +15,8 @@
 
 namespace {
 
+// Sunshine Web 用户名；口令不用固定值，而是登录时下发的同账号共享配对口令
 const char *kUser = "remotedesk";
-const char *kPassword = "remotedesk";
 
 bool portOpen()
 {
@@ -73,6 +73,13 @@ bool SunshineHost::ensureCredentials(QString *detail)
         return false;
     }
 
+    // 口令来自账号登录，安装包/代码里都没有固定凭据
+    const QString pass = pairKey();
+    if (pass.isEmpty()) {
+        *detail = QStringLiteral("尚未登录账号，缺少配对口令");
+        return false;
+    }
+
     // 保留原始凭据一次，便于回退
     const QString path = statePath();
     const QString backup = path + QStringLiteral(".orig");
@@ -81,8 +88,7 @@ bool SunshineHost::ensureCredentials(QString *detail)
 
     // 交给 Sunshine 自己写凭据，保证 hash/salt 格式与它自身一致
     QProcess proc;
-    proc.start(exe, {QStringLiteral("--creds"), QString::fromLatin1(kUser),
-                     QString::fromLatin1(kPassword)});
+    proc.start(exe, {QStringLiteral("--creds"), QString::fromLatin1(kUser), pass});
     if (!proc.waitForFinished(15000) || proc.exitCode() != 0) {
         *detail = QStringLiteral("写入被控端凭据失败");
         return false;
@@ -181,22 +187,24 @@ void SunshineHost::stopHost()
     waitForPort(false);
 }
 
-void SunshineHost::setEnabled(bool on)
+bool SunshineHost::setEnabled(bool on)
 {
     QString detail;
+    m_lastError.clear();
     if (on) {
-        if (m_proc)
-            return; // 已经是我们托管的进程
-        stopSystemService();
-        if (!ensureCredentials(&detail)) {
-            qWarning().noquote() << detail;
-            emit changed();
-            return;
+        if (!m_proc) { // 已是我们托管的进程就不重复启动
+            // 先备好凭据再动系统服务：没登录/没口令时不要影响机器上已有的 Sunshine
+            if (!ensureCredentials(&detail)) {
+                m_lastError = detail;
+            } else {
+                stopSystemService();
+                if (!startHost(&detail))
+                    m_lastError = detail;
+            }
         }
-        if (!startHost(&detail))
-            qWarning().noquote() << detail;
     } else {
         stopHost();
     }
     emit changed();
+    return m_lastError.isEmpty();
 }

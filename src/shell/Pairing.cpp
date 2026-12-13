@@ -18,13 +18,12 @@
 
 namespace {
 
-// 与随包被控端写入 Sunshine 的 Web 凭据保持一致
+// 与随包被控端写入 Sunshine 的 Web 用户名一致；口令是账号登录下发的配对口令
 const char *kHostUser = "remotedesk";
-const char *kHostPassword = "remotedesk";
 
 QByteArray hostAuthHeader()
 {
-    return "Basic " + (QByteArray(kHostUser) + ':' + QByteArray(kHostPassword)).toBase64();
+    return "Basic " + (QByteArray(kHostUser) + ':' + pairKey().toUtf8()).toBase64();
 }
 
 } // namespace
@@ -53,6 +52,10 @@ void Pairing::start(const QString &ip)
 {
     if (m_moonlight)
         return; // 已有一轮在进行
+    if (pairKey().isEmpty()) {
+        done(false, QStringLiteral("尚未登录账号，缺少配对口令"));
+        return;
+    }
     m_ip = ip;
     m_attempts = 0;
     m_done = false;

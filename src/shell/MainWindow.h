@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QString>
 #include <QWidget>
 
 class QCheckBox;
@@ -31,6 +32,7 @@ private:
     void pairWith(const QString &ip);
     void setStatus(const QString &text);
     void showDevicePage();
+    void showLoginPage();
 
     QStackedWidget *m_pages = nullptr;
     QLineEdit *m_userEdit = nullptr;
@@ -39,6 +41,7 @@ private:
     QLabel *m_loginHint = nullptr;
     QLabel *m_account = nullptr;
     QLabel *m_local = nullptr;
+    QPushButton *m_loginBack = nullptr;
     QVBoxLayout *m_list = nullptr;
     QCheckBox *m_allow = nullptr;
     QLabel *m_status = nullptr;
@@ -47,4 +50,8 @@ private:
     SunshineHost *m_host = nullptr;
     bool m_toggling = false;
     bool m_hostAuto = false;
+    // 用户主动点“重新登录”后停在登录页，定时刷新不要把人拽回设备列表
+    bool m_manualLogin = false;
+    // 设备列表签名：内容没变就不重建卡片，避免定时刷新时闪烁、丢焦点
+    QString m_lastSignature;
 };

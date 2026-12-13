@@ -7,6 +7,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
+
 class QNetworkAccessManager;
 class QProcess;
 
@@ -32,6 +34,10 @@ struct TailnetState {
 
 // 查找随包二进制（<程序目录>/bin、../bin、../../bin）或系统安装位置
 QString findTool(const QString &name);
+
+// 账号登录时下发、同账号各机器一致的被控端配对口令；只存本机，不写进安装包。
+// 未登录时为空，此时不能启用被控/自动配对。
+QString pairKey();
 
 // 网络层：自带 tailscaled，不依赖系统安装；系统已装则直接复用
 class Tailnet : public QObject {

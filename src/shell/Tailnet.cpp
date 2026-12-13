@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -88,6 +89,17 @@ QString findTool(const QString &name)
             return path;
     }
     return QString();
+}
+
+QString pairKey()
+{
+    // 口令与账号绑定：换了账号（同一台机器测隔离）就视为没有，避免沿用上个账号的
+    QSettings settings;
+    const QString user = settings.value(QStringLiteral("account/username")).toString();
+    const QString owner = settings.value(QStringLiteral("account/pairkey_user")).toString();
+    if (user.isEmpty() || owner != user)
+        return QString();
+    return settings.value(QStringLiteral("account/pairkey")).toString();
 }
 
 Tailnet::Tailnet(QObject *parent)
@@ -325,6 +337,18 @@ void Tailnet::tryLogin(const QString &user, const QString &password)
             }
             QSettings settings;
             settings.setValue(QStringLiteral("account/username"), user);
+            // 配对口令随登录下发（同账号共享），本机落盘供被控端与自动配对使用
+            const QString pair = obj.value(QStringLiteral("pairkey")).toString();
+            if (!pair.isEmpty()) {
+                settings.setValue(QStringLiteral("account/pairkey"), pair);
+                settings.setValue(QStringLiteral("account/pairkey_user"), user);
+            } else {
+                settings.remove(QStringLiteral("account/pairkey"));
+                settings.remove(QStringLiteral("account/pairkey_user"));
+            }
+            settings.sync();
+            QFile::setPermissions(settings.fileName(),
+                                  QFile::ReadOwner | QFile::WriteOwner);
             runUp(server, key);
             return;
         }
@@ -378,10 +402,15 @@ void Tailnet::runUp(const QString &server, const QString &authkey)
 {
     m_pendingServer = server;
     m_pendingKey = authkey;
-    if (m_loginProc || m_cli.isEmpty()) {
+    if (m_cli.isEmpty()) {
         m_loggingIn = false;
-        if (m_cli.isEmpty())
-            emit loginFinished(false, QStringLiteral("缺少 tailscale 组件"));
+        emit loginFinished(false, QStringLiteral("缺少 tailscale 组件"));
+        return;
+    }
+    if (m_loginProc) {
+        // 已有一次接入在进行；不能默默吞掉，否则登录按钮会一直停在“接入中”
+        m_loggingIn = false;
+        emit loginFinished(false, QStringLiteral("正在接入，请稍候"));
         return;
     }
 

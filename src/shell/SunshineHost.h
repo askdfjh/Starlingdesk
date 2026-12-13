@@ -5,7 +5,8 @@
 
 class QProcess;
 
-// 被控端：由壳托管 Sunshine 进程，并把 Web 凭据改成固定值（供远程一键配对使用）
+// 被控端：由壳托管 Sunshine 进程，并把 Web 凭据写成账号登录时下发的配对口令
+// （同一账号各机器一致，远程自动配对才能通过鉴权）
 class SunshineHost : public QObject {
     Q_OBJECT
 
@@ -14,7 +15,9 @@ public:
     ~SunshineHost() override;
 
     bool running() const;
-    void setEnabled(bool on);
+    // 成功返回 true；失败原因见 lastError()
+    bool setEnabled(bool on);
+    QString lastError() const { return m_lastError; }
 
 signals:
     void changed();
@@ -31,4 +34,5 @@ private:
     QString logPath() const;
 
     QProcess *m_proc = nullptr;
+    QString m_lastError;
 };
