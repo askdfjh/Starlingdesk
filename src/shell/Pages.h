@@ -86,6 +86,7 @@ private:
     QPushButton *m_autoBtn = nullptr;
     QPushButton *m_lightBtn = nullptr;
     QPushButton *m_darkBtn = nullptr;
+    ToggleSwitch *m_tray = nullptr;
 };
 
 // ---------- 4. 登录 / 注册页 ----------

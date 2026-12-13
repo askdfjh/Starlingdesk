@@ -252,12 +252,17 @@ void DevicesPage::addCard(const Device &d)
     if (!d.online) {
         stText = QStringLiteral("● 离线");
     } else if (d.direct) {
-        stText = d.endpoint.isEmpty() ? QStringLiteral("● 直连")
-                                      : QStringLiteral("● 直连 · %1").arg(d.endpoint);
+        if (d.latency >= 0)
+            stText = QStringLiteral("● 直连 · %1ms").arg(d.latency);
+        else
+            stText = d.endpoint.isEmpty() ? QStringLiteral("● 直连")
+                                          : QStringLiteral("● 直连 · %1").arg(d.endpoint);
         tone = "online";
     } else {
         stText = d.endpoint.isEmpty() ? QStringLiteral("● 中继")
                                       : QStringLiteral("● 中继 · %1").arg(d.endpoint);
+        if (d.latency >= 0)
+            stText += QStringLiteral(" · %1ms").arg(d.latency);
         tone = "relay";
     }
     auto *stLbl = new QLabel(stText);
@@ -459,6 +464,14 @@ SettingsPage::SettingsPage(QWidget *parent)
     connect(&ThemeManager::instance(), &ThemeManager::modeChanged, this, [this] { syncThemeButtons(); });
     syncThemeButtons();
     addRow(QStringLiteral("外观皮肤"), segWrap, true);
+
+    // 关闭窗口默认收进托盘：被控端继续在线，避免“关窗即失联”
+    m_tray = new ToggleSwitch;
+    m_tray->setChecked(QSettings().value(QStringLiteral("ui/trayOnClose"), true).toBool());
+    connect(m_tray, &QAbstractButton::toggled, this, [](bool on) {
+        QSettings().setValue(QStringLiteral("ui/trayOnClose"), on);
+    });
+    addRow(QStringLiteral("关闭窗口最小化到托盘"), m_tray, true);
 
     // 硬件解码
     auto *dec = new QLabel(QStringLiteral("%1 · 自动").arg(platformEncoderLabel()));

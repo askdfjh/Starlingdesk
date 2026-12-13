@@ -1,6 +1,9 @@
 #pragma once
 
+#include "Tailnet.h"
+
 #include <QString>
+#include <QVector>
 #include <QWidget>
 
 class QAction;
@@ -8,19 +11,19 @@ class QCloseEvent;
 class QEvent;
 class QFrame;
 class QLabel;
+class QNetworkAccessManager;
 class QPushButton;
 class QStackedWidget;
 class QSystemTrayIcon;
 class AuthPage;
+class DeviceIdentity;
 class DevicesPage;
 class HostPage;
 class NavButton;
-class Pairing;
 class SettingsPage;
 class SunshineHost;
 class Tailnet;
 class ToggleSwitch;
-struct TailnetState;
 
 class MainWindow : public QWidget {
     Q_OBJECT
@@ -44,7 +47,8 @@ private:
     void syncHostUi(bool on, bool enabled = true);
     void onTailnetRefreshed(const TailnetState &st);
     void connectTo(const QString &ip);
-    void launchStream(const QString &ip, bool retried = false);
+    void connectResolved(const QString &ip, const QString &uniqueId);
+    void launchStream(const QString &ip);
 
     QFrame *m_sidebar = nullptr;
     NavButton *m_navDevices = nullptr;
@@ -61,16 +65,17 @@ private:
     AuthPage *m_authPage = nullptr;
 
     Tailnet *m_net = nullptr;
-    Pairing *m_pairing = nullptr;
+    DeviceIdentity *m_identity = nullptr;
     SunshineHost *m_host = nullptr;
+    QNetworkAccessManager *m_probe = nullptr;
     QSystemTrayIcon *m_tray = nullptr;
     QAction *m_trayAllow = nullptr;
 
+    QVector<Device> m_devices;
     bool m_quitting = false;
     bool m_toggling = false;
     bool m_hostAuto = false;
     bool m_manualLogin = false;
     bool m_lastNetOk = false;
     QString m_lastSignature;
-    QString m_pendingConnect;
 };

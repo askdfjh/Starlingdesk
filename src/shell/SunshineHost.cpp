@@ -1,12 +1,15 @@
 #include "SunshineHost.h"
 
+#include "DeviceIdentity.h"
 #include "LogRotate.h"
 #include "Tailnet.h"
 
 #include <QCryptographicHash>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -73,6 +76,21 @@ bool SunshineHost::running() const
     return m_portUp;
 }
 
+QString SunshineHost::configuredHostCert() const
+{
+    // 证书放在 identity/ 下由 Sunshine 首次启动生成，路径稳定，便于上报公钥
+    if (m_identity)
+        return m_identity->hostCertPath();
+    return QDir(configDir()).filePath(QStringLiteral("cert.pem"));
+}
+
+QString SunshineHost::configuredHostKey() const
+{
+    if (m_identity)
+        return m_identity->hostKeyPath();
+    return QDir(configDir()).filePath(QStringLiteral("pkey.pem"));
+}
+
 bool SunshineHost::ensureCredentials(QString *detail)
 {
     if (binary().isEmpty()) {
@@ -90,20 +108,44 @@ bool SunshineHost::ensureCredentials(QString *detail)
     // 配置、证书、状态、日志全部放在用户可写目录，避免 Windows 普通用户往 Program Files/ProgramData 写
     QDir().mkpath(configDir());
     const QString conf = configPath();
-    if (!QFile::exists(conf)) {
-        QFile f(conf);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            *detail = QStringLiteral("写入被控端配置失败");
-            return false;
-        }
-        const QDir dir(configDir());
-        f.write("file_state = " + statePath().toUtf8() + "\n");
-        f.write("credentials_file = " + statePath().toUtf8() + "\n");
-        f.write("pkey = " + dir.filePath(QStringLiteral("pkey.pem")).toUtf8() + "\n");
-        f.write("cert = " + dir.filePath(QStringLiteral("cert.pem")).toUtf8() + "\n");
-        f.write("file_apps = " + dir.filePath(QStringLiteral("apps.json")).toUtf8() + "\n");
-        f.write("log_path = " + dir.filePath(QStringLiteral("sunshine.log")).toUtf8() + "\n");
+    const QDir dir(configDir());
+
+    // 保留用户在 Web 设置里改过的其它配置，只覆盖本程序托管的路径
+    QStringList lines;
+    QFile existingConf(conf);
+    if (existingConf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        const QString text = QString::fromUtf8(existingConf.readAll());
+        for (const QString &line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+            lines.append(line);
     }
+    auto upsert = [&lines](const QString &key, const QString &value) {
+        for (QString &line : lines) {
+            const QString t = line.trimmed();
+            if (t.startsWith(key + QLatin1Char('=')) || t.startsWith(key + QStringLiteral(" ="))) {
+                line = key + QStringLiteral(" = ") + value;
+                return;
+            }
+        }
+        lines.append(key + QStringLiteral(" = ") + value);
+    };
+    upsert(QStringLiteral("file_state"), statePath());
+    upsert(QStringLiteral("credentials_file"), statePath());
+    upsert(QStringLiteral("pkey"), configuredHostKey());
+    upsert(QStringLiteral("cert"), configuredHostCert());
+    upsert(QStringLiteral("file_apps"), dir.filePath(QStringLiteral("apps.json")));
+    upsert(QStringLiteral("log_path"), dir.filePath(QStringLiteral("sunshine.log")));
+
+    QFile confOut(conf);
+    if (!confOut.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        *detail = QStringLiteral("写入被控端配置失败");
+        return false;
+    }
+    confOut.write(lines.join(QLatin1Char('\n')).toUtf8() + '\n');
+    confOut.close();
+
+    QDir().mkpath(QFileInfo(configuredHostKey()).absolutePath());
+    if (QFile::exists(configuredHostKey()))
+        QFile::setPermissions(configuredHostKey(), QFile::ReadOwner | QFile::WriteOwner);
 
     // 保留原始凭据一次，便于回退
     const QString path = statePath();
@@ -145,8 +187,96 @@ bool SunshineHost::ensureCredentials(QString *detail)
     out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
     out.close();
+
+    // 主机身份与同账号信任名单一起写进状态文件
+    writeTrustState(m_identity ? m_identity->peers() : QVector<PeerDevice>{});
     return true;
 }
+
+QString SunshineHost::writeTrustState(const QVector<PeerDevice> &peers)
+{
+    const QString path = statePath();
+    QJsonObject obj;
+    QFile in(path);
+    if (in.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(in.readAll());
+        if (doc.isObject())
+            obj = doc.object();
+    }
+    QJsonObject root = obj.value(QStringLiteral("root")).toObject();
+    if (m_identity)
+        root.insert(QStringLiteral("uniqueid"), m_identity->hostUniqueId());
+
+    // Sunshine 只认精确匹配的客户端证书；同账号每台机器都只上报自己的公钥
+    QJsonArray nodes;
+    for (const PeerDevice &peer : peers) {
+        if (peer.deviceId.isEmpty() || peer.clientCert.isEmpty())
+            continue;
+        QJsonObject node;
+        node.insert(QStringLiteral("name"),
+                    peer.hostname.isEmpty() ? peer.deviceId : peer.hostname);
+        node.insert(QStringLiteral("cert"), peer.clientCert);
+        node.insert(QStringLiteral("uuid"), peer.deviceId);
+        node.insert(QStringLiteral("enabled"), true);
+        nodes.append(node);
+    }
+    // 空数组在 boost property_tree 里会被读成一个空字符串节点，干脆不写这个键
+    if (nodes.isEmpty())
+        root.remove(QStringLiteral("named_devices"));
+    else
+        root.insert(QStringLiteral("named_devices"), nodes);
+    obj.insert(QStringLiteral("root"), root);
+
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        qWarning().noquote() << "写入被控端状态失败:" << path;
+        return QString();
+    }
+    out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    out.close();
+    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+}
+
+void SunshineHost::applyTrustedDevices(const QVector<PeerDevice> &peers)
+{
+    if (!m_identity || peers.isEmpty() || pairKey().isEmpty())
+        return;
+
+    // 只在信任名单真的变了才动 Sunshine，避免每轮刷新都重启
+    QString before;
+    QFile in(statePath());
+    if (in.open(QIODevice::ReadOnly)) {
+        const QJsonObject root = QJsonDocument::fromJson(in.readAll())
+                                     .object()
+                                     .value(QStringLiteral("root"))
+                                     .toObject();
+        before = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    }
+    const QString after = writeTrustState(peers);
+    if (after.isEmpty() || after == before)
+        return;
+
+    // 新增/移除设备后必须重启才能重新加载信任链；没有会话时会瞬间完成，
+    // 有会话时其它主控会短暂断开，这比新设备一直连不上更可控
+    if (running() && !m_busy)
+        restartHost();
+}
+
+void SunshineHost::restartHost()
+{
+    m_busy = true;
+    stopHost();
+    QTimer::singleShot(300, this, [this] {
+        QString err;
+        if (!ensureCredentials(&err) || !startHost(&err)) {
+            finishToggle(true, false, err);
+            return;
+        }
+        pollPort(0);
+    });
+}
+
 
 void SunshineHost::stopSystemServiceAsync(std::function<void()> then)
 {

@@ -10,9 +10,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -52,14 +54,22 @@ QString loginServer()
     return v.isEmpty() ? QString::fromLatin1(kLoginServer) : v;
 }
 
-// 账号服务入口；仅调试时可用 RD_AUTHKEY/RD_LOGIN_SERVER 绕过登录流程，不进安装包
+} // namespace
+
+// 账号服务入口；仅调试时可用 RD_AUTHD/RD_LOGIN_SERVER 指到本地服务，不进安装包
 QString authdUrl()
 {
     const QString v = qEnvironmentVariable("RD_AUTHD");
     return v.isEmpty() ? QString::fromLatin1(kLoginServer) : v;
 }
 
-} // namespace
+// 私网（100.64.x.x）请求统一走这里：系统代理会把私网地址劫持出去，必须显式禁用
+QNetworkAccessManager *privateNetworkManager(QObject *parent)
+{
+    auto *nam = new QNetworkAccessManager(parent);
+    nam->setProxy(QNetworkProxy::NoProxy);
+    return nam;
+}
 
 QString findTool(const QString &name)
 {
@@ -385,8 +395,12 @@ void Tailnet::handleStatus(const QByteArray &json)
         const QString direct = p.value(QStringLiteral("CurAddr")).toString();
         d.direct = !direct.isEmpty();
         d.endpoint = d.direct ? direct : p.value(QStringLiteral("Relay")).toString();
-        if (d.online && !d.direct)
-            pokeDirect(d.ip);
+        d.latency = m_latency.value(d.ip, -1);
+        if (d.online) {
+            if (!d.direct)
+                pokeDirect(d.ip);
+            measureLatency(d.ip);
+        }
         st.devices.append(d);
     }
     emit refreshed(st);
@@ -409,6 +423,36 @@ void Tailnet::pokeDirect(const QString &ip)
 
     QProcess::startDetached(m_cli, cliArgs({QStringLiteral("ping"), QStringLiteral("-c"),
                                            QStringLiteral("1"), ip}));
+}
+
+void Tailnet::measureLatency(const QString &ip)
+{
+    // 每个在线设备 60 秒测一次延迟，结果只用于设备卡片上的“直连/中继 · 18ms”提示
+    if (ip.isEmpty() || m_cli.isEmpty() || m_pinging.contains(ip))
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - m_latencyAt.value(ip, 0) < 60000)
+        return;
+    m_latencyAt.insert(ip, now);
+    m_pinging.append(ip);
+
+    auto *proc = new QProcess(this);
+    proc->setProgram(m_cli);
+    proc->setArguments(cliArgs({QStringLiteral("ping"), QStringLiteral("-c"),
+                                QStringLiteral("1"), ip}));
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc, ip](int, QProcess::ExitStatus) {
+        m_pinging.removeAll(ip);
+        const QString out = QString::fromUtf8(proc->readAll());
+        proc->deleteLater();
+        static const QRegularExpression re(
+            QStringLiteral("in ([0-9]+(?:\\.[0-9]+)?)ms"));
+        const QRegularExpressionMatch match = re.match(out);
+        if (match.hasMatch())
+            m_latency.insert(ip, qRound(match.captured(1).toDouble()));
+    });
+    proc->start();
 }
 
 void Tailnet::login(const QString &user, const QString &password)
@@ -494,6 +538,15 @@ void Tailnet::tryLogin(const QString &user, const QString &password)
             } else {
                 settings.remove(QStringLiteral("account/pairkey"));
                 settings.remove(QStringLiteral("account/pairkey_user"));
+            }
+            // 设备公钥同步的会话凭证；重启后用同一账号仍可继续同步
+            const QString token = obj.value(QStringLiteral("token")).toString();
+            if (!token.isEmpty()) {
+                settings.setValue(QStringLiteral("account/token"), token);
+                settings.setValue(QStringLiteral("account/token_user"), user);
+            } else {
+                settings.remove(QStringLiteral("account/token"));
+                settings.remove(QStringLiteral("account/token_user"));
             }
             settings.sync();
             QFile::setPermissions(settings.fileName(),

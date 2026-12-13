@@ -144,7 +144,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/starlingdesk/bin/tailscaled --state=/var/lib/starlingdesk/tailscaled.state --socket=/run/starlingdesk/tailscaled.sock --port=41641 --tun=starlingdesk0
+ExecStart=/opt/starlingdesk/bin/tailscaled --state=/var/lib/starlingdesk/tailscaled.state --socket=/run/starlingdesk/tailscaled.sock --port=41642 --tun=starlingdesk0
 # 仅向 starlingdesk 组开放套接字读写，避免 0666 暴露给本机所有用户
 # tailscaled 异步创建套接字：先等它出现，再把权限收紧到专用组
 ExecStartPost=/bin/sh -c 'timeout 10 sh -c "while [ ! -S /run/starlingdesk/tailscaled.sock ]; do sleep 0.1; done"; chgrp starlingdesk /run/starlingdesk/tailscaled.sock 2>/dev/null || true; chmod 0660 /run/starlingdesk/tailscaled.sock 2>/dev/null || true'
@@ -250,6 +250,11 @@ if command -v systemctl >/dev/null 2>&1; then
     # 补主机路由，否则和官方 Tailscale 共存时数据面会被清掉
     systemctl enable --now starlingdesk-routes.timer || true
     systemctl start starlingdesk-routes.service || true
+    # 放行专用网卡与打洞端口；和发行版 tailscaled 共存时 41641 会被占用
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+        ufw allow in on starlingdesk0 >/dev/null 2>&1 || true
+        ufw allow 41642/udp >/dev/null 2>&1 || true
+    fi
 fi
 # 覆盖升级后立即刷新图标/桌面项缓存，避免启动器继续显示旧图标
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true

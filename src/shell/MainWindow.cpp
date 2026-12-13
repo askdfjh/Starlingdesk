@@ -1,8 +1,8 @@
 #include "MainWindow.h"
 
+#include "DeviceIdentity.h"
 #include "Icons.h"
 #include "Pages.h"
-#include "Pairing.h"
 #include "PlatformPermissions.h"
 #include "SunshineHost.h"
 #include "Tailnet.h"
@@ -21,9 +21,13 @@
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPainter>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QShortcut>
 #include <QSharedPointer>
@@ -35,6 +39,7 @@
 #include <QStylePainter>
 #include <QSystemTrayIcon>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace {
@@ -271,6 +276,12 @@ MainWindow::MainWindow(QWidget *parent)
             m_manualLogin = false;
             m_authPage->setBackVisible(false);
             switchPage(kDevicesIdx);
+            // 登录后立刻同步设备公钥，点连接才能 0 秒直连
+            if (m_identity) {
+                const QSettings settings;
+                m_identity->setToken(settings.value(QStringLiteral("account/token")).toString());
+                m_identity->sync(true);
+            }
             refresh();
         } else if (!error.isEmpty()) {
             m_authPage->setHint(error, "error");
@@ -278,23 +289,15 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_net, &Tailnet::refreshed, this, &MainWindow::onTailnetRefreshed);
 
-    m_pairing = new Pairing(this);
-    connect(m_pairing, &Pairing::progress, m_devicesPage, &DevicesPage::setStatus);
-    connect(m_pairing, &Pairing::finished, this, [this](bool ok, const QString &detail) {
-        m_devicesPage->setStatus(detail);
-        if (!ok)
-            qWarning().noquote() << "配对失败:" << detail;
-        if (m_pendingConnect.isEmpty())
-            return;
-        const QString ip = m_pendingConnect;
-        m_pendingConnect.clear();
-        if (!ok)
-            return;
-        m_pairing->markPaired(ip, true);
-        launchStream(ip, true);
-    });
+    m_identity = new DeviceIdentity(this);
+    m_probe = privateNetworkManager(this);
 
     m_host = new SunshineHost(this);
+    m_host->setIdentity(m_identity);
+    connect(m_identity, &DeviceIdentity::devicesUpdated, this, [this] {
+        if (m_host)
+            m_host->applyTrustedDevices(m_identity->peers());
+    });
     connect(m_host, &SunshineHost::changed, this, &MainWindow::refresh);
     // 托盘“退出”等非窗口关闭路径也要停掉被控端与随包网络层
     connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
@@ -435,6 +438,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 
     if (!st.ok) {
         m_devicesPage->clearDevices();
+        m_devices.clear();
         m_lastSignature.clear();
         m_navDevices->setBadge(QString());
         const QString err = st.error.isEmpty() ? QStringLiteral("网络层未就绪") : st.error;
@@ -455,6 +459,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_manualLogin = false;
         m_authPage->setBackVisible(false);
         m_devicesPage->clearDevices();
+        m_devices.clear();
         m_lastSignature.clear();
         m_navDevices->setBadge(QString());
         switchPage(kAuthIdx);
@@ -472,6 +477,9 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
     const QString signature = sig.join(QChar(0x1f));
 
     const bool running = st.backend == QStringLiteral("Running");
+    m_devices = st.devices;
+    if (running && m_identity)
+        m_identity->sync(); // 内部按 60 秒节流，顺带把新设备公钥同步到被控端
     if (signature != m_lastSignature) {
         m_lastSignature = signature;
         m_sideAccount->setText(running ? QStringLiteral("● %1").arg(st.login)
@@ -500,21 +508,69 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 
 void MainWindow::connectTo(const QString &ip)
 {
-    // 上一台设备还在自动配对时忽略新的连接，避免配对完成后串到另一台
-    if (!m_pendingConnect.isEmpty())
-        return;
-    // 配对是 Moonlight 与 Sunshine 的本地证书交换，用账号下发的 pairkey 自动完成，
-    // 不需要用户手动操作；配对成功一次后会持久化，后续启动直接串流。
-    if (!m_pairing->isPaired(ip)) {
-        m_pendingConnect = ip;
-        m_devicesPage->setStatus(QStringLiteral("正在自动配对 %1 …").arg(ip));
-        m_pairing->start(ip);
+    // 零配对：客户端证书与被控端证书都已通过账号服务同步，点连接直接串流
+    QString hostname;
+    for (const Device &d : m_devices) {
+        if (d.ip == ip) {
+            hostname = d.host;
+            break;
+        }
+    }
+
+    const PeerDevice *peer = m_identity->peerFor(ip, hostname);
+    if (peer) {
+        QString error;
+        if (!m_identity->prepareMoonlight(*peer, ip, &error)) {
+            m_devicesPage->setStatus(QStringLiteral("无法准备串流：%1").arg(error));
+            m_identity->sync(true);
+            return;
+        }
+        launchStream(ip);
         return;
     }
-    launchStream(ip);
+
+    // 主机名重复或还没对上：用 serverinfo 的 uniqueid 精确匹配一次
+    m_devicesPage->setStatus(QStringLiteral("正在同步 %1 的设备公钥…").arg(hostname.isEmpty() ? ip : hostname));
+    m_identity->sync(true);
+    connectResolved(ip, QString());
 }
 
-void MainWindow::launchStream(const QString &ip, bool retried)
+void MainWindow::connectResolved(const QString &ip, const QString &uniqueId)
+{
+    if (!uniqueId.isEmpty()) {
+        const PeerDevice *peer = m_identity->peerByUniqueId(uniqueId);
+        if (!peer) {
+            m_devicesPage->setStatus(QStringLiteral("对端公钥尚未同步，请稍后重试"));
+            m_identity->sync(true);
+            return;
+        }
+        QString error;
+        if (!m_identity->prepareMoonlight(*peer, ip, &error)) {
+            m_devicesPage->setStatus(QStringLiteral("无法准备串流：%1").arg(error));
+            return;
+        }
+        launchStream(ip);
+        return;
+    }
+
+    // 用 serverinfo 拿到对端真实主体标识（Sunshine root.uniqueid），再匹配公钥
+    QNetworkRequest req(QUrl(QStringLiteral("http://%1:47989/serverinfo").arg(ip)));
+    req.setTransferTimeout(5000);
+    QNetworkReply *reply = m_probe->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, ip] {
+        reply->deleteLater();
+        const QString body = QString::fromUtf8(reply->readAll());
+        const QRegularExpression re(QStringLiteral("<uniqueid>([^<]+)</uniqueid>"));
+        const QRegularExpressionMatch match = re.match(body);
+        if (!match.hasMatch()) {
+            m_devicesPage->setStatus(QStringLiteral("对端尚未就绪，稍后重试"));
+            return;
+        }
+        connectResolved(ip, match.captured(1).trimmed());
+    });
+}
+
+void MainWindow::launchStream(const QString &ip)
 {
     const QString moonlight = findTool(QStringLiteral("moonlight"));
     if (moonlight.isEmpty()) {
@@ -536,6 +592,8 @@ void MainWindow::launchStream(const QString &ip, bool retried)
     m_devicesPage->setStatus(QStringLiteral("正在连接 %1 …").arg(ip));
     auto *proc = new QProcess(this);
     proc->setProgram(moonlight);
+    // 便携模式：cwd 下有 portable.dat 时配置写到 cwd，绝不碰用户系统里的官方 Moonlight
+    proc->setWorkingDirectory(m_identity->moonlightDir());
     proc->setArguments({QStringLiteral("stream"), ip, QStringLiteral("Desktop"), resolution,
                         QStringLiteral("--fps"), QStringLiteral("60"),
                         QStringLiteral("--bitrate"), bitrate,
@@ -556,35 +614,18 @@ void MainWindow::launchStream(const QString &ip, bool retried)
             m_devicesPage->setStatus(QStringLiteral("串流组件启动失败"));
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, proc, output, ip, retried](int code, QProcess::ExitStatus) {
+            [this, proc, output](int code, QProcess::ExitStatus) {
         proc->deleteLater();
-        const QString text = QString::fromUtf8(*output);
-        const bool notPaired = text.contains(QStringLiteral("not paired"), Qt::CaseInsensitive)
-            || text.contains(QStringLiteral("pairing failed"), Qt::CaseInsensitive)
-            || text.contains(QStringLiteral("尚未配对"))
-            || text.contains(QStringLiteral("未配对"))
-            || text.contains(QStringLiteral("配对失败"));
-        if (!retried && notPaired) {
-            // 本地记录说已配对，但 Moonlight 实际没有证书：清标记并重配一次
-            m_pairing->markPaired(ip, false);
-            m_pendingConnect = ip;
-            m_devicesPage->setStatus(QStringLiteral("检测到未配对，正在自动配对…"));
-            m_pairing->start(ip);
+        if (code == 0) {
+            m_devicesPage->setStatus(QString());
             return;
         }
-        if (code != 0) {
-            // 主机重置、证书失效等都会让串流失败；清掉配对标记，下次点击会重新配对
-            m_pairing->markPaired(ip, false);
-            const QStringList lines =
-                QString::fromUtf8(*output).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-            const QString last = lines.isEmpty() ? QString() : lines.last().trimmed();
-            qWarning().noquote() << "串流退出" << code << last;
-            m_devicesPage->setStatus(QStringLiteral("串流失败：%1")
-                                         .arg(last.isEmpty() ? QStringLiteral("见日志") : last));
-        } else {
-            m_pairing->markPaired(ip, true);
-            m_devicesPage->setStatus(QString());
-        }
+        const QStringList lines =
+            QString::fromUtf8(*output).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        const QString last = lines.isEmpty() ? QString() : lines.last().trimmed();
+        qWarning().noquote() << "串流退出" << code << last;
+        m_devicesPage->setStatus(QStringLiteral("串流失败：%1")
+                                     .arg(last.isEmpty() ? QStringLiteral("见日志") : last));
     });
     proc->start();
 }
@@ -670,7 +711,14 @@ void MainWindow::setupTray()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
-    // 关闭即完全退出：不驻留托盘，被控端和随包网络层一并结束
+    // 默认收进托盘，被控端保持在线；托盘“退出”或 Ctrl+Q 才是真正的退出
+    const bool trayOnClose = QSettings().value(QStringLiteral("ui/trayOnClose"), true).toBool();
+    if (!m_quitting && trayOnClose && m_tray && QSystemTrayIcon::isSystemTrayAvailable()) {
+        hide();
+        e->ignore();
+        return;
+    }
+
     m_quitting = true;
     if (m_tray)
         m_tray->hide();

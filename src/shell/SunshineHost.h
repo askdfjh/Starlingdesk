@@ -2,10 +2,13 @@
 
 #include <QObject>
 #include <QString>
+#include <QVector>
 
 #include <functional>
 
+class DeviceIdentity;
 class QProcess;
+struct PeerDevice;
 
 // 被控端：由壳托管 Sunshine 进程，并把 Web 凭据写成账号登录时下发的配对口令
 // （同一账号各机器一致，远程自动配对才能通过鉴权）
@@ -16,10 +19,15 @@ public:
     explicit SunshineHost(QObject *parent = nullptr);
     ~SunshineHost() override;
 
+    // 本机身份（证书路径、host.uniqueid、同账号设备公钥）
+    void setIdentity(DeviceIdentity *identity) { m_identity = identity; }
+
     bool running() const;
     bool busy() const { return m_busy; }
     // 异步启停；结果通过 toggleFinished 返回
     void setEnabled(bool on);
+    // 同账号设备表变化后更新 named_devices；运行中会重启一次使其生效
+    void applyTrustedDevices(const QVector<PeerDevice> &peers);
     // 退出程序时同步结束被控端，确保不残留进程
     void shutdown();
     QString lastError() const { return m_lastError; }
@@ -32,6 +40,7 @@ private:
     bool ensureCredentials(QString *detail);
     bool startHost(QString *detail);
     void stopHost();
+    void restartHost();
     void stopSystemServiceAsync(std::function<void()> then);
     void pollPort(int attempt);
     void finishToggle(bool on, bool ok, const QString &error);
@@ -41,8 +50,12 @@ private:
     QString configPath() const;
     QString statePath() const;
     QString logPath() const;
+    QString configuredHostCert() const;
+    QString configuredHostKey() const;
+    QString writeTrustState(const QVector<PeerDevice> &peers);
 
     QProcess *m_proc = nullptr;
+    DeviceIdentity *m_identity = nullptr;
     QString m_lastError;
     bool m_busy = false;
     bool m_portUp = false;

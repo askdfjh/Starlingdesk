@@ -22,8 +22,8 @@ add_executable(starlingdesk WIN32 MACOSX_BUNDLE
     ToggleSwitch.h
     Tailnet.cpp
     Tailnet.h
-    Pairing.cpp
-    Pairing.h
+    DeviceIdentity.cpp
+    DeviceIdentity.h
     SunshineHost.cpp
     SunshineHost.h
 )

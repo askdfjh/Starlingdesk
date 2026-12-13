@@ -220,7 +220,8 @@ begin
   // 网络层注册为系统服务（服务已存在时该命令会失败，忽略即可）
   RunHidden(Tailscaled, 'install-system-daemon');
   // 固定 UDP 41641：随机端口打洞基本必然失败只能靠中继
-  RunHidden('sc.exe', 'config ' + ServiceName + ' binPath= "' + Tailscaled + '" --port=41641');
+  // binPath 整体必须包一层引号，否则 sc 会在路径空格处截断，--port 丢失
+  RunHidden('sc.exe', 'config ' + ServiceName + ' binPath= "\"' + Tailscaled + '\" --port=41641"');
   RunHidden('sc.exe', 'start ' + ServiceName);
 
   // 防火墙：可执行程序 + 被控端口段（TCP 47984-48010 / UDP 47998-48000）

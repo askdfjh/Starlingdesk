@@ -20,6 +20,7 @@ struct Device {
     QString endpoint;
     bool online = false;
     bool direct = false;
+    int latency = -1; // 毫秒；-1 表示尚未测出
 };
 
 struct TailnetState {
@@ -35,6 +36,12 @@ struct TailnetState {
 
 // 查找随包二进制（<程序目录>/bin、../bin、../../bin）或系统安装位置
 QString findTool(const QString &name);
+
+// 账号服务入口（可用 RD_AUTHD 覆盖），设备公钥同步等接口都用它
+QString authdUrl();
+
+// 访问 100.64.x.x 私网用的请求管理器：强制禁用系统代理，避免被劫持
+QNetworkAccessManager *privateNetworkManager(QObject *parent);
 
 // 账号登录时下发、同账号各机器一致的被控端配对口令；只存本机，不写进安装包。
 // 未登录时为空，此时不能启用被控/自动配对。
@@ -68,6 +75,7 @@ private:
     bool launchDaemon();
     void pollDaemon(int attempt);
     void pokeDirect(const QString &ip);
+    void measureLatency(const QString &ip);
     QString socketPath() const;
     static QString dedicatedSocket();
     QString statePath() const;
@@ -95,6 +103,9 @@ private:
     bool m_loggingIn = false;
     bool m_operatorRetried = false;
     QHash<QString, qint64> m_poked;
+    QHash<QString, int> m_latency;
+    QHash<QString, qint64> m_latencyAt;
+    QStringList m_pinging;
     QNetworkAccessManager *m_auth = nullptr;
     QProcess *m_daemonProc = nullptr;
     QProcess *m_loginProc = nullptr;
