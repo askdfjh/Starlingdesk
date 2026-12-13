@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RemoteDeskShell LANGUAGES CXX)
+project(StarlingdeskShell LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,7 +8,7 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
 # WIN32：GUI 子系统（-mwindows），双击运行不弹控制台黑框
-add_executable(remotedesk WIN32
+add_executable(starlingdesk WIN32
     main.cpp
     MainWindow.cpp
     MainWindow.h
@@ -20,19 +20,19 @@ add_executable(remotedesk WIN32
     SunshineHost.h
 )
 
-target_link_libraries(remotedesk PRIVATE Qt6::Widgets Qt6::Network)
+target_link_libraries(starlingdesk PRIVATE Qt6::Widgets Qt6::Network)
 
 # 私有部署配置：构建时注入默认服务器地址，未提供则用代码内占位符
 set(RD_LOGIN_SERVER "" CACHE STRING "默认控制面/账号服务地址")
 if(RD_LOGIN_SERVER)
-    target_compile_definitions(remotedesk PRIVATE RD_DEFAULT_LOGIN_SERVER="${RD_LOGIN_SERVER}")
+    target_compile_definitions(starlingdesk PRIVATE RD_DEFAULT_LOGIN_SERVER="${RD_LOGIN_SERVER}")
 endif()
 
 if(WIN32)
     # 图标与清单随 exe 走，资源管理器里显示正常图标
     set(RD_RC "${CMAKE_SOURCE_DIR}/packaging/windows/app.rc")
-    target_sources(remotedesk PRIVATE ${RD_RC})
+    target_sources(starlingdesk PRIVATE ${RD_RC})
     set_source_files_properties(${RD_RC} PROPERTIES
-        OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/packaging/windows/remotedesk.ico")
+        OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/packaging/windows/starlingdesk.ico")
 endif()
 

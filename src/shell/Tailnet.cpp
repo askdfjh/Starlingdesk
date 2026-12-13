@@ -78,10 +78,9 @@ QString findTool(const QString &name)
 
     const QStringList systemRoots =
 #ifdef Q_OS_WIN
-        {QStringLiteral("C:/Program Files/RemoteDesk/bin"), QStringLiteral("C:/Program Files/Tailscale"),
-         QStringLiteral("C:/Program Files/Moonlight Game Streaming")};
+        {QStringLiteral("C:/Program Files/Starlingdesk/bin")};
 #else
-        {QStringLiteral("/usr/local/bin"), QStringLiteral("/usr/bin"), QStringLiteral("/opt/remotedesk/bin")};
+        {QStringLiteral("/usr/local/bin"), QStringLiteral("/usr/bin"), QStringLiteral("/opt/starlingdesk/bin")};
 #endif
     for (const QString &root : systemRoots) {
         const QString path = QDir(root).absoluteFilePath(file);
@@ -132,7 +131,7 @@ QString Tailnet::dedicatedSocket()
     return {};
 #else
     // deb 装的专用守护进程优先，避免和系统里官方 Tailscale 共用默认套接字
-    const QString s = QStringLiteral("/run/remotedesk/tailscaled.sock");
+    const QString s = QStringLiteral("/run/starlingdesk/tailscaled.sock");
     return QFileInfo::exists(s) ? s : QString();
 #endif
 }
@@ -171,7 +170,7 @@ bool Tailnet::startDaemon()
     QDir().mkpath(QFileInfo(socketPath()).absolutePath());
 
     QStringList args;
-    args << QStringLiteral("--tun=remotedesk0")
+    args << QStringLiteral("--tun=starlingdesk0")
          << QStringLiteral("--state=") + statePath()
          << QStringLiteral("--socket=") + socketPath()
          // 固定端口是直连的前提，随机端口会让打洞永远失败

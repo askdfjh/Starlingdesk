@@ -15,12 +15,12 @@ dist/
 # 生成的中间物
 packaging/windows/setup/payload.zip
 packaging/windows/setup/rsrc.syso
-packaging/windows/remotedesk.ico
+packaging/windows/starlingdesk.ico
 packaging/windows/setup/rsrc.rc
 
 # 个人文档
 HANDOVER.md
-RemoteDesk整体计划.md
+Starlingdesk整体计划.md
 
 # 服务端
 server/

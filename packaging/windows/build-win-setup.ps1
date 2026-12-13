@@ -3,15 +3,15 @@
   在 Windows 本机打完整安装包（替代 Linux 交叉编译 + 打包）。
 
   流程：壳(exe) + Qt DLL/插件 + GCC 运行库 + sunshine/moonlight/tailscale/wintun
-        -> payload.zip -> 用 Go 编出 RemoteDesk-Setup.exe
+        -> payload.zip -> 用 Go 编出 Starlingdesk-Setup.exe
 
 .PARAMETER ShellExe
-  壳 exe。默认取 build-win-native.ps1 的产物 build\win-native\src\shell\remotedesk.exe。
+  壳 exe。默认取 build-win-native.ps1 的产物 build\win-native\src\shell\starlingdesk.exe。
   必须是 GCC 13.x 编的（和 Qt 6.8.3 自带 mingw 同源），否则直接报错退出。
 
 .PARAMETER UpstreamDir
   上游依赖来源目录，需要有 tailscale.exe / tailscaled.exe / wintun.dll /
-  sunshine\ / moonlight\。默认取已安装目录 C:\Program Files\RemoteDesk\bin。
+  sunshine\ / moonlight\。默认取已安装目录 C:\Program Files\Starlingdesk\bin。
 
 .EXAMPLE
   .\packaging\windows\build-win-setup.ps1
@@ -51,11 +51,11 @@ if (-not (Test-Path $windres)) { Die "缺少 windres：$windres" }
 # windres 预处理器要调 gcc，得把 mingw 放进 PATH
 $env:PATH = (Join-Path $MingwDir 'bin') + ';' + $env:PATH
 
-if (-not $ShellExe) { $ShellExe = Join-Path $Root 'build\win-native\src\shell\remotedesk.exe' }
+if (-not $ShellExe) { $ShellExe = Join-Path $Root 'build\win-native\src\shell\starlingdesk.exe' }
 if (-not (Test-Path $ShellExe)) { Die "没有壳 exe：$ShellExe（先跑 packaging\windows\build-win-native.ps1）" }
 foreach ($p in @($QtDir, $MingwDir)) { if (-not (Test-Path $p)) { Die "路径不存在：$p" } }
 
-if (-not $UpstreamDir) { $UpstreamDir = 'C:\Program Files\RemoteDesk\bin' }
+if (-not $UpstreamDir) { $UpstreamDir = 'C:\Program Files\Starlingdesk\bin' }
 if (-not (Test-Path $UpstreamDir)) { Die "找不到上游依赖目录：$UpstreamDir" }
 
 # ---------- 闸一：壳必须和 Qt 同代 GCC ----------
@@ -79,7 +79,7 @@ foreach ($d in 'platforms','styles','imageformats','iconengines','tls','bin','bi
     New-Item -ItemType Directory (Join-Path $BuildDir $d) -Force | Out-Null
 }
 
-Copy-Item $ShellExe (Join-Path $BuildDir 'RemoteDesk.exe') -Force
+Copy-Item $ShellExe (Join-Path $BuildDir 'Starlingdesk.exe') -Force
 
 foreach ($dll in 'Qt6Core','Qt6Gui','Qt6Widgets','Qt6Network') {
     Copy-Item (Join-Path $QtDir "bin\$dll.dll") $BuildDir -Force
@@ -117,22 +117,22 @@ foreach ($f in 'tailscale.exe','tailscaled.exe','wintun.dll') {
 Copy-Item (Join-Path $UpstreamDir 'sunshine\*')   (Join-Path $BuildDir 'bin\sunshine') -Recurse -Force
 Copy-Item (Join-Path $UpstreamDir 'moonlight\*')  (Join-Path $BuildDir 'bin\moonlight') -Recurse -Force
 
-$ico = Join-Path $PSScriptRoot 'remotedesk.ico'
+$ico = Join-Path $PSScriptRoot 'starlingdesk.ico'
 if (-not (Test-Path $ico)) {
-    $alt = 'C:\Program Files\RemoteDesk\remotedesk.ico'
-    if (Test-Path $alt) { $ico = $alt } else { Die "缺少图标 remotedesk.ico" }
+    $alt = 'C:\Program Files\Starlingdesk\starlingdesk.ico'
+    if (Test-Path $alt) { $ico = $alt } else { Die "缺少图标 starlingdesk.ico" }
 }
-Copy-Item $ico (Join-Path $BuildDir 'remotedesk.ico') -Force
+Copy-Item $ico (Join-Path $BuildDir 'starlingdesk.ico') -Force
 
 # 排障入口（与 Linux 打包脚本保持一致）
 $debugCmd = @'
 @echo off
 set QT_DEBUG_PLUGINS=1
 set QT_LOGGING_RULES=*=true
-start "" "%~dp0RemoteDesk.exe"
+start "" "%~dp0Starlingdesk.exe"
 timeout /t 6 >nul
-if exist "%LOCALAPPDATA%\RemoteDesk\remotedesk.log" (
-    notepad "%LOCALAPPDATA%\RemoteDesk\remotedesk.log"
+if exist "%LOCALAPPDATA%\Starlingdesk\starlingdesk.log" (
+    notepad "%LOCALAPPDATA%\Starlingdesk\starlingdesk.log"
 ) else (
     echo 没有生成日志，程序可能在 Qt 初始化前就退出了。
     pause
@@ -166,11 +166,11 @@ Push-Location $SetupDir
 try {
     $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
     $env:GOTOOLCHAIN = 'local'; $env:GOFLAGS = '-mod=mod'
-    & $GoExe build -trimpath -ldflags '-s -w -H windowsgui' -o (Join-Path $DistDir 'RemoteDesk-Setup.exe') .
+    & $GoExe build -trimpath -ldflags '-s -w -H windowsgui' -o (Join-Path $DistDir 'Starlingdesk-Setup.exe') .
     if ($LASTEXITCODE -ne 0) { Die "go build 失败" }
 } finally { Pop-Location }
 
-$setup = Join-Path $DistDir 'RemoteDesk-Setup.exe'
+$setup = Join-Path $DistDir 'Starlingdesk-Setup.exe'
 if (-not (Test-Path $setup)) { Die "没有产出安装包" }
 Write-Host ("    安装包：{0}  {1:N1} MB" -f $setup, ((Get-Item $setup).Length / 1MB)) -ForegroundColor Green
-Write-Host "    双击安装会弹 UAC，装到 C:\Program Files\RemoteDesk（静默无向导）" -ForegroundColor Green
+Write-Host "    双击安装会弹 UAC，装到 C:\Program Files\Starlingdesk（静默无向导）" -ForegroundColor Green

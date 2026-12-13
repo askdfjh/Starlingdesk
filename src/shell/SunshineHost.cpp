@@ -16,7 +16,7 @@
 namespace {
 
 // Sunshine Web 用户名；口令不用固定值，而是登录时下发的同账号共享配对口令
-const char *kUser = "remotedesk";
+const char *kUser = "starlingdesk";
 
 bool portOpen()
 {

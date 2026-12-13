@@ -1,17 +1,17 @@
-; RemoteDesk Windows 安装器（Inno Setup 6.3+）
+; Starlingdesk Windows 安装器（Inno Setup 6.3+）
 ; 交互式向导：欢迎页 → 目录选择 → 进度 → 完成，用户全程可见。
-; 产物：dist\win\RemoteDesk-Setup.exe
-; 构建：先运行 build-win.sh 组装 dist\win\RemoteDesk\ 载荷，再执行
-;       iscc packaging/windows/setup/remotedesk.iss  （Windows 上）
+; 产物：dist\win\Starlingdesk-Setup.exe
+; 构建：先运行 build-win.sh 组装 dist\win\Starlingdesk\ 载荷，再执行
+;       iscc packaging/windows/setup/starlingdesk.iss  （Windows 上）
 ;
 ; 前置载荷（由 build-win.sh 产出，本脚本直接引用，不再打 payload.zip）：
-;   dist\win\RemoteDesk\RemoteDesk.exe + Qt DLL + 运行库 + Qt 插件
-;   dist\win\RemoteDesk\bin\tailscale*.exe + wintun.dll
-;   dist\win\RemoteDesk\bin\sunshine\  bin\moonlight\
+;   dist\win\Starlingdesk\Starlingdesk.exe + Qt DLL + 运行库 + Qt 插件
+;   dist\win\Starlingdesk\bin\tailscale*.exe + wintun.dll
+;   dist\win\Starlingdesk\bin\sunshine\  bin\moonlight\
 
-#define MyAppName "RemoteDesk"
+#define MyAppName "Starlingdesk"
 #define MyAppVersion "1.0.0"
-#define MyAppExeName "RemoteDesk.exe"
+#define MyAppExeName "Starlingdesk.exe"
 ; 仓库根目录（本文件在 packaging/windows/setup/ 下）
 #define ROOT "..\..\.."
 
@@ -30,9 +30,9 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
 OutputDir={#ROOT}dist\win
-OutputBaseFilename=RemoteDesk-Setup
+OutputBaseFilename=Starlingdesk-Setup
 UninstallDisplayName={#MyAppName}
-UninstallDisplayIcon={app}\remotedesk.ico
+UninstallDisplayIcon={app}\starlingdesk.ico
 
 [Languages]
 ; 中文界面；若 ISCC 报找不到该文件，改成 Default.isl
@@ -44,12 +44,12 @@ Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; \
 
 [Files]
 ; 安装前若文件被占用会提示关闭（CloseApplications 默认开启）
-Source: "{#ROOT}dist\win\RemoteDesk\*"; DestDir: "{app}"; \
+Source: "{#ROOT}dist\win\Starlingdesk\*"; DestDir: "{app}"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
-; Sunshine 配置与 RemoteDesk 数据目录放开给普通用户
-Name: "{commonappdata}\RemoteDesk"; Permissions: users-modify
+; Sunshine 配置与 Starlingdesk 数据目录放开给普通用户
+Name: "{commonappdata}\Starlingdesk"; Permissions: users-modify
 Name: "{commonappdata}\Sunshine"; Permissions: users-modify
 
 [Icons]
@@ -64,18 +64,20 @@ Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; \
 [UninstallRun]
 Filename: "{app}\bin\tailscaled.exe"; Parameters: "uninstall-system-daemon"; \
     Flags: runhidden; RunOnceId: "DelSvc"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-Tailscaled"; \
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=Starlingdesk-Tailscaled"; \
     Flags: runhidden; RunOnceId: "DelFw1"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-Sunshine"; \
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=Starlingdesk-Sunshine"; \
     Flags: runhidden; RunOnceId: "DelFw2"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-RemoteDesk"; \
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=Starlingdesk-App"; \
     Flags: runhidden; RunOnceId: "DelFw3"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-Ports-TCP"; \
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=Starlingdesk-Ports-TCP"; \
     Flags: runhidden; RunOnceId: "DelFw4"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=RemoteDesk-Ports-UDP"; \
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=Starlingdesk-Ports-UDP"; \
     Flags: runhidden; RunOnceId: "DelFw5"
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{commonappdata}\Starlingdesk"
+; 旧产品名遗留的数据目录
 Type: filesandordirs; Name: "{commonappdata}\RemoteDesk"
 Type: filesandordirs; Name: "{commonappdata}\Sunshine"
 
@@ -117,14 +119,14 @@ begin
   Conflicts := '';
 
   if OfficialTailscaleFound then
-    Conflicts := Conflicts + '·  Tailscale 官方客户端（与本产品共用 "Tailscale" 服务名）' + #13#10;
+    Conflicts := Conflicts + '·  Tailscale 官方客户端（与本产品固定 UDP 41641 端口/路由冲突）' + #13#10;
   if OfficialSunshineFound then
     Conflicts := Conflicts + '·  Sunshine 官方版（与本产品共用被控端口段 47984-48010）' + #13#10;
 
   if Conflicts <> '' then
   begin
     MsgBox(
-      '检测到以下软件与 RemoteDesk 冲突，请先卸载它们，再重新运行本安装器：' + #13#10#13#10 +
+      '检测到以下软件与 Starlingdesk 冲突，请先卸载它们，再重新运行本安装器：' + #13#10#13#10 +
       Conflicts + #13#10 +
       '安装已取消，未对系统做任何更改。', 
       mbCriticalError, MB_OK);
@@ -193,6 +195,8 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): string;
 begin
   Result := '';
+  RunHidden('taskkill.exe', '/IM Starlingdesk.exe /F');
+  // 旧版产品名是 RemoteDesk，升级时也要先杀掉，避免文件被锁
   RunHidden('taskkill.exe', '/IM RemoteDesk.exe /F');
   RunHidden('taskkill.exe', '/IM sunshine.exe /F');
   // 旧版（Go 安装器时代）服务名是 Tailscale；当前是 Starling。只清指向我们目录的
@@ -222,14 +226,20 @@ begin
   RunHidden('sc.exe', 'start ' + ServiceName);
 
   // 防火墙：可执行程序 + 被控端口段（TCP 47984-48010 / UDP 47998-48000）
+  // 先清旧产品名（RemoteDesk-*）遗留的规则，再按新名重建
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=RemoteDesk-Tailscaled');
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=RemoteDesk-Sunshine');
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=RemoteDesk-RemoteDesk');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Tailscaled dir=in action=allow program="' + Tailscaled + '" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Sunshine dir=in action=allow program="' + Sunshine + '" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-RemoteDesk dir=in action=allow program="' + App + '\RemoteDesk.exe" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Ports-TCP dir=in action=allow protocol=TCP localport=47984-48010 enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=RemoteDesk-Ports-UDP dir=in action=allow protocol=UDP localport=47998-48010 enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=RemoteDesk-Ports-TCP');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=RemoteDesk-Ports-UDP');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Tailscaled');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Sunshine');
+  RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-App');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Tailscaled dir=in action=allow program="' + Tailscaled + '" enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Sunshine dir=in action=allow program="' + Sunshine + '" enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-App dir=in action=allow program="' + App + '\Starlingdesk.exe" enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Ports-TCP dir=in action=allow protocol=TCP localport=47984-48010 enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Ports-UDP dir=in action=allow protocol=UDP localport=47998-48010 enable=yes profile=any');
 
   // Sunshine Web 凭据不在这里写：口令由账号服务在登录时下发，
   // 壳启动被控端前用 `sunshine --creds` 写入，安装包内不含任何固定凭据。

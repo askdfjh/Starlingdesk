@@ -44,7 +44,7 @@ QLabel *makeLabel(const QString &text, const QString &name = QString(), int px =
 MainWindow::MainWindow(QWidget *parent)
     : QWidget(parent)
 {
-    setWindowTitle(QStringLiteral("RemoteDesk"));
+    setWindowTitle(QStringLiteral("Starlingdesk"));
     resize(560, 660);
 
     auto *outer = new QVBoxLayout(this);
@@ -60,7 +60,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     auto *head = new QVBoxLayout;
     head->setSpacing(3);
-    auto *title = makeLabel(QStringLiteral("RemoteDesk"), QStringLiteral("title"), 22);
+    auto *title = makeLabel(QStringLiteral("Starlingdesk"), QStringLiteral("title"), 22);
     m_account = makeLabel(QStringLiteral("正在读取…"), QStringLiteral("dim"));
     m_local = makeLabel(QString(), QStringLiteral("dim"));
     auto *headRow = new QHBoxLayout;
@@ -120,7 +120,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     auto *loginBox = new QVBoxLayout;
     loginBox->setSpacing(10);
-    loginBox->addWidget(makeLabel(QStringLiteral("RemoteDesk"), QStringLiteral("title"), 26));
+    loginBox->addWidget(makeLabel(QStringLiteral("Starlingdesk"), QStringLiteral("title"), 26));
     loginBox->addWidget(makeLabel(QStringLiteral("登录后，同账号的设备自动互相可见"),
                                   QStringLiteral("dim")));
 

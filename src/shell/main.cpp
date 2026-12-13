@@ -39,7 +39,7 @@ void logToFile(QtMsgType type, const QMessageLogContext &, const QString &msg)
     if (!file.isOpen()) {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(dir);
-        file.setFileName(dir + QStringLiteral("/remotedesk.log"));
+        file.setFileName(dir + QStringLiteral("/starlingdesk.log"));
         file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
     }
 
@@ -126,12 +126,12 @@ QScrollArea {
 
 int main(int argc, char *argv[])
 {
-    QCoreApplication::setApplicationName(QStringLiteral("RemoteDesk"));
+    QCoreApplication::setApplicationName(QStringLiteral("Starlingdesk"));
     qInstallMessageHandler(logToFile);
-    qInfo().noquote() << "启动 RemoteDesk" << QSysInfo::prettyProductName();
+    qInfo().noquote() << "启动 Starlingdesk" << QSysInfo::prettyProductName();
 
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("RemoteDesk"));
+    app.setApplicationName(QStringLiteral("Starlingdesk"));
     app.setStyleSheet(QString::fromUtf8(kQss));
     qInfo().noquote() << "程序目录" << QCoreApplication::applicationDirPath() << "平台插件"
                       << app.platformName() << "Qt" << qVersion();

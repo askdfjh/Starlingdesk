@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# RemoteDesk 构建入口。第三方源码已在 third_party/，无需联网拉取。
+# Starlingdesk 构建入口。第三方源码已在 third_party/，无需联网拉取。
 # 产物统一落到 dist/bin：
 #   tailscaled/tailscale  账号 + 打洞直连（BSD-3）
 #   sunshine              被控端，保留 nvfbc（NVIDIA 笔记本）与 KMS/VAAPI（AMD/Intel）
 #   moonlight             主控端串流
-#   remotedesk            图形壳
+#   starlingdesk            图形壳
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -33,7 +33,7 @@ build_host() {
     # 被控端：Sunshine。nvfbc 必须保留（NVIDIA 走 NvFBC 采集）
     local args=(
         -DCMAKE_BUILD_TYPE=Release
-        -DCMAKE_INSTALL_PREFIX=/opt/remotedesk
+        -DCMAKE_INSTALL_PREFIX=/opt/starlingdesk
         -DBUILD_DOCS=OFF
         -DBUILD_TESTS=OFF
         -DSUNSHINE_ENABLE_TRAY=OFF
@@ -91,8 +91,8 @@ build_shell() {
         log "注入私有服务器地址（private/server-url.txt）"
     fi
     cmake -S "$ROOT" -B "$BUILD/shell" -G Ninja "${args[@]}"
-    cmake --build "$BUILD/shell" --target remotedesk -j "$JOBS"
-    cp -f "$BUILD/shell/src/shell/remotedesk" "$BIN/remotedesk"
+    cmake --build "$BUILD/shell" --target starlingdesk -j "$JOBS"
+    cp -f "$BUILD/shell/src/shell/starlingdesk" "$BIN/starlingdesk"
 }
 
 case "$TARGET" in

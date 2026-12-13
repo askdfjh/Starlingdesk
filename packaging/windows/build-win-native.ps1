@@ -1,4 +1,4 @@
-﻿# 在 Windows 本机编译 RemoteDesk 壳（不交叉编译）
+﻿# 在 Windows 本机编译 Starlingdesk 壳（不交叉编译）
 #
 # 用 Qt 官方 mingw 包自带的编译器，保证 exe 与 Qt 的 libstdc++ 是同一套 ABI。
 # 换用其它版本的 mingw 编出来的 exe 会在启动创建窗口时崩溃（0xC0000374）。
@@ -41,11 +41,11 @@ if ($ver -and ($ver.Split('.')[0] -ne "13")) {
 }
 
 # 图标是构建时生成的，缺失就从已安装的版本里取
-$ico = Join-Path $Root "packaging\windows\remotedesk.ico"
+$ico = Join-Path $Root "packaging\windows\starlingdesk.ico"
 if (-not (Test-Path $ico)) {
-    $installed = "C:\Program Files\RemoteDesk\remotedesk.ico"
+    $installed = "C:\Program Files\Starlingdesk\starlingdesk.ico"
     if (Test-Path $installed) { Copy-Item $installed $ico }
-    else { throw "缺少 remotedesk.ico，请先用 ImageMagick 从 packaging/linux/remotedesk.svg 生成" }
+    else { throw "缺少 starlingdesk.ico，请先用 ImageMagick 从 packaging/linux/starlingdesk.svg 生成" }
 }
 
 $env:Path = "$MingwDir\bin;$QtDir\bin;$env:Path"
@@ -73,18 +73,18 @@ if ($LASTEXITCODE -ne 0) { throw "cmake 配置失败" }
 & $cmake --build $BuildDir -j 8
 if ($LASTEXITCODE -ne 0) { throw "编译失败" }
 
-$exe = Join-Path $BuildDir "src\shell\remotedesk.exe"
+$exe = Join-Path $BuildDir "src\shell\starlingdesk.exe"
 
 # 打一个可直接交给 build-win.sh 的小包：壳 + 同源运行库
 # 用法（在 Linux 构建机上）：
-#   RD_SHELL_EXE=<bundle>/RemoteDesk.exe packaging/windows/build-win.sh
+#   RD_SHELL_EXE=<bundle>/Starlingdesk.exe packaging/windows/build-win.sh
 $bundle = Join-Path $BuildDir "bundle"
 New-Item -ItemType Directory $bundle -Force | Out-Null
-Copy-Item $exe (Join-Path $bundle "RemoteDesk.exe") -Force
+Copy-Item $exe (Join-Path $bundle "Starlingdesk.exe") -Force
 foreach ($d in 'libgcc_s_seh-1','libstdc++-6','libwinpthread-1') {
     Copy-Item (Join-Path $MingwDir "bin\$d.dll") $bundle -Force
 }
 
 Write-Host "编译完成：$exe" -ForegroundColor Green
 Write-Host "可分发小包：$bundle（壳 + 运行库，给 build-win.sh 的 RD_SHELL_EXE 用）" -ForegroundColor Green
-Write-Host "替换本机安装目录里的 exe 需要管理员权限：C:\Program Files\RemoteDesk\RemoteDesk.exe"
+Write-Host "替换本机安装目录里的 exe 需要管理员权限：C:\Program Files\Starlingdesk\Starlingdesk.exe"

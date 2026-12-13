@@ -19,7 +19,7 @@
 namespace {
 
 // 与随包被控端写入 Sunshine 的 Web 用户名一致；口令是账号登录下发的配对口令
-const char *kHostUser = "remotedesk";
+const char *kHostUser = "starlingdesk";
 
 QByteArray hostAuthHeader()
 {
@@ -62,7 +62,7 @@ void Pairing::start(const QString &ip)
     m_pin = QString::number(QRandomGenerator::global()->bounded(1000, 10000));
     m_name = QSysInfo::machineHostName();
     if (m_name.isEmpty())
-        m_name = QStringLiteral("RemoteDesk");
+        m_name = QStringLiteral("Starlingdesk");
 
     const QString moonlight = findTool(QStringLiteral("moonlight"));
     if (moonlight.isEmpty()) {

@@ -60,7 +60,7 @@ func installSystemDaemonWindows(args []string) (err error) {
 		ErrorControl: mgr.ErrorNormal,
 		Dependencies: serviceDependencies,
 		DisplayName:  serviceName,
-		Description:  "Connects this computer to others on the RemoteDesk network.",
+		Description:  "Connects this computer to others on the Starlingdesk network.",
 	}
 
 	service, err = m.CreateService(serviceName, exe, c)

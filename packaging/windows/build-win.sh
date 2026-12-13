@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEPS="$ROOT/.deps"
 QT="$DEPS/qt/6.8.3/mingw_64"
-OUT="$ROOT/dist/win/RemoteDesk"
+OUT="$ROOT/dist/win/Starlingdesk"
 # 壳必须用与 Qt 同版本的 mingw 编译。Qt 官方 mingw 包由 GCC 13.1 构建，
 # 用别的版本（例如 GCC 16）编出来的 exe 与 Qt 链接的 libstdc++ ABI 不一致，
 # 启动时会在创建窗口的阶段 0xC0000374（堆损坏）直接崩掉，表现为双击无反应。
@@ -17,7 +17,7 @@ MINGW_LIB="$MINGW_BIN"
 # 可选：直接使用别处编好的壳，跳过交叉编译与工具链校验。
 # 典型用法是在 Windows 上跑 packaging/windows/build-win-native.ps1，
 # 把它产出的 bundle 目录传过来：
-#   RD_SHELL_EXE=/path/to/shell-bundle/RemoteDesk.exe ./build-win.sh
+#   RD_SHELL_EXE=/path/to/shell-bundle/Starlingdesk.exe ./build-win.sh
 # 这样构建机就不需要装同版本的 mingw。
 SHELL_EXE="${RD_SHELL_EXE:-}"
 # 随包运行库目录：默认取壳所在目录（bundle 里会带这三个 DLL）
@@ -33,12 +33,12 @@ host_gcc_version() {
 }
 
 log "生成图标"
-ICON="$ROOT/packaging/linux/remotedesk.svg"
+ICON="$ROOT/packaging/linux/starlingdesk.svg"
 for s in 16 32 48 64 128 256; do
     convert -background none "$ICON" -resize ${s}x${s} "/tmp/rd-$s.png" 2>/dev/null
 done
 convert "/tmp/rd-16.png" "/tmp/rd-32.png" "/tmp/rd-48.png" "/tmp/rd-64.png" \
-        "/tmp/rd-128.png" "/tmp/rd-256.png" "$ROOT/packaging/windows/remotedesk.ico"
+        "/tmp/rd-128.png" "/tmp/rd-256.png" "$ROOT/packaging/windows/starlingdesk.ico"
 rm -f /tmp/rd-*.png
 
 if [ -n "$SHELL_EXE" ]; then
@@ -75,8 +75,8 @@ else
         -DCMAKE_TOOLCHAIN_FILE="$ROOT/packaging/windows/toolchain-mingw.cmake" \
         -DCMAKE_PREFIX_PATH="$QT" -DQT_HOST_PATH="$DEPS/qthost/6.8.3/gcc_64" \
         "${rdlogin_args[@]}" >/dev/null
-    cmake --build "$ROOT/build/win" --target remotedesk -j"$(nproc)" >/dev/null
-    EXE="$ROOT/build/win/src/shell/remotedesk.exe"
+    cmake --build "$ROOT/build/win" --target starlingdesk -j"$(nproc)" >/dev/null
+    EXE="$ROOT/build/win/src/shell/starlingdesk.exe"
     RUNTIME_DIR="$MINGW_LIB"
 fi
 
@@ -104,7 +104,7 @@ log "组装目录"
 rm -rf "$OUT"
 mkdir -p "$OUT/platforms" "$OUT/styles" "$OUT/imageformats" "$OUT/tls" "$OUT/iconengines" \
          "$OUT/bin/sunshine" "$OUT/bin/moonlight"
-install -m755 "$EXE" "$OUT/RemoteDesk.exe"
+install -m755 "$EXE" "$OUT/Starlingdesk.exe"
 
 for dll in Qt6Core Qt6Gui Qt6Widgets Qt6Network; do
     install -m755 "$QT/bin/$dll.dll" "$OUT/"
@@ -136,17 +136,17 @@ install -m755 "$DEPS/win/wintun.dll" "$OUT/bin/"
 log "被控端 / 主控端"
 cp -a "$DEPS/win/sz/Sunshine/." "$OUT/bin/sunshine/"
 cp -a "$DEPS/win/mz/." "$OUT/bin/moonlight/"
-cp -f "$ROOT/packaging/windows/remotedesk.ico" "$OUT/remotedesk.ico"
+cp -f "$ROOT/packaging/windows/starlingdesk.ico" "$OUT/starlingdesk.ico"
 
 # 排障入口：带 Qt 插件调试跑一次，然后把日志摊开
 cat > "$OUT/debug.cmd" <<'CMD'
 @echo off
 set QT_DEBUG_PLUGINS=1
 set QT_LOGGING_RULES=*=true
-start "" "%~dp0RemoteDesk.exe"
+start "" "%~dp0Starlingdesk.exe"
 timeout /t 6 >nul
-if exist "%LOCALAPPDATA%\RemoteDesk\remotedesk.log" (
-    notepad "%LOCALAPPDATA%\RemoteDesk\remotedesk.log"
+if exist "%LOCALAPPDATA%\Starlingdesk\starlingdesk.log" (
+    notepad "%LOCALAPPDATA%\Starlingdesk\starlingdesk.log"
 ) else (
     echo 没有生成日志，程序可能在 Qt 初始化前就退出了。
     pause
@@ -194,7 +194,7 @@ PY
 [ -f "$OUT/Wintun-License.txt" ] || { echo "Wintun-License.txt 生成失败"; exit 1; }
 
 log "生成安装程序（Inno Setup 向导，交互式安装）"
-# 载荷目录 dist/win/RemoteDesk/ 已就绪，remotedesk.iss 直接引用它。
+# 载荷目录 dist/win/Starlingdesk/ 已就绪，starlingdesk.iss 直接引用它。
 # ISCC 在 Windows 上运行；本机装了 wine 的 Inno 时也可以：
 ISCC_BIN="${ISCC_BIN:-}"
 if [ -z "$ISCC_BIN" ]; then
@@ -207,14 +207,14 @@ if [ -z "$ISCC_BIN" ] && command -v wine >/dev/null 2>&1; then
     done
 fi
 if [ -n "$ISCC_BIN" ]; then
-    ( cd "$ROOT" && $ISCC_BIN packaging/windows/setup/remotedesk.iss ) \
+    ( cd "$ROOT" && $ISCC_BIN packaging/windows/setup/starlingdesk.iss ) \
         || { echo "ISCC 编译失败"; exit 1; }
 else
-    echo "未找到 iscc（Inno Setup 6.3+）。请把载荷目录 dist/win/RemoteDesk 拷到 Windows 机器后执行："
-    echo "  iscc packaging\\windows\\setup\\remotedesk.iss"
-    echo "产物：dist\\win\\RemoteDesk-Setup.exe"
+    echo "未找到 iscc（Inno Setup 6.3+）。请把载荷目录 dist/win/Starlingdesk 拷到 Windows 机器后执行："
+    echo "  iscc packaging\\windows\\setup\\starlingdesk.iss"
+    echo "产物：dist\\win\\Starlingdesk-Setup.exe"
 fi
 
 log "完成"
 du -sh "$OUT"
-ls -lh "$ROOT/dist/win/RemoteDesk-Setup.exe"
+ls -lh "$ROOT/dist/win/Starlingdesk-Setup.exe"
