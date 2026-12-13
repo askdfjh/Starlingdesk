@@ -54,6 +54,8 @@ public:
     void login(const QString &user, const QString &password);
     // 注册新账号成功后自动登录；账号已存在则提示直接登录。
     void registerAndLogin(const QString &user, const QString &password);
+    // 退出程序时结束随包守护进程与探测进程，避免残留
+    void shutdown();
 
 signals:
     void loginFinished(bool ok, const QString &error);

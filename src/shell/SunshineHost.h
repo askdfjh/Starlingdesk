@@ -20,6 +20,8 @@ public:
     bool busy() const { return m_busy; }
     // 异步启停；结果通过 toggleFinished 返回
     void setEnabled(bool on);
+    // 退出程序时同步结束被控端，确保不残留进程
+    void shutdown();
     QString lastError() const { return m_lastError; }
 
 signals:

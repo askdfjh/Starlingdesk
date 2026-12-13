@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QSet>
 #include <QString>
 #include <QWidget>
 
@@ -44,6 +45,7 @@ private:
     void syncHostUi(bool on, bool enabled = true);
     void onTailnetRefreshed(const TailnetState &st);
     void connectTo(const QString &ip);
+    void launchStream(const QString &ip);
     void pairWith(const QString &ip);
 
     QFrame *m_sidebar = nullptr;
@@ -72,4 +74,6 @@ private:
     bool m_manualLogin = false;
     bool m_lastNetOk = false;
     QString m_lastSignature;
+    QString m_pendingConnect;
+    QSet<QString> m_pairedHosts;
 };

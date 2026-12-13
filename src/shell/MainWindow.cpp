@@ -285,10 +285,25 @@ MainWindow::MainWindow(QWidget *parent)
         m_devicesPage->setStatus(detail);
         if (!ok)
             qWarning().noquote() << "配对失败:" << detail;
+        if (m_pendingConnect.isEmpty())
+            return;
+        const QString ip = m_pendingConnect;
+        m_pendingConnect.clear();
+        if (ok)
+            m_pairedHosts.insert(ip);
+        // 已经配对过的机器再跑一次 pair 可能失败，仍尝试串流；是否真的未配对由 Moonlight 判断
+        launchStream(ip);
     });
 
     m_host = new SunshineHost(this);
     connect(m_host, &SunshineHost::changed, this, &MainWindow::refresh);
+    // 托盘“退出”等非窗口关闭路径也要停掉被控端与随包网络层
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        if (m_host)
+            m_host->shutdown();
+        if (m_net)
+            m_net->shutdown();
+    });
     connect(m_host, &SunshineHost::toggleFinished, this,
             [this](bool on, bool ok, const QString &error) {
         syncHostUi(on && ok, true);
@@ -486,6 +501,19 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 
 void MainWindow::connectTo(const QString &ip)
 {
+    // 配对是 Moonlight 与 Sunshine 的本地证书交换，用账号下发的 pairkey 自动完成，
+    // 不需要用户手动操作；本会话内成功配对过就直接串流。
+    if (!m_pairedHosts.contains(ip)) {
+        m_pendingConnect = ip;
+        m_devicesPage->setStatus(QStringLiteral("正在自动配对 %1 …").arg(ip));
+        m_pairing->start(ip);
+        return;
+    }
+    launchStream(ip);
+}
+
+void MainWindow::launchStream(const QString &ip)
+{
     const QString moonlight = findTool(QStringLiteral("moonlight"));
     if (moonlight.isEmpty()) {
         m_devicesPage->setStatus(QStringLiteral("缺少 moonlight 组件"));
@@ -628,19 +656,16 @@ void MainWindow::setupTray()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
-    if (!m_quitting && m_settingsPage->minimizeToTray() && m_tray && m_tray->isVisible()) {
-        hide();
-        QSettings ui;
-        if (!ui.value(QStringLiteral("ui/trayHintShown"), false).toBool()) {
-            ui.setValue(QStringLiteral("ui/trayHintShown"), true);
-            m_tray->showMessage(QStringLiteral("Starlingdesk"),
-                                QStringLiteral("已最小化到托盘，被控服务保持在线"),
-                                QSystemTrayIcon::Information, 2500);
-        }
-        e->ignore();
-        return;
-    }
-    QWidget::closeEvent(e);
+    // 关闭即完全退出：不驻留托盘，被控端和随包网络层一并结束
+    m_quitting = true;
+    if (m_tray)
+        m_tray->hide();
+    if (m_host)
+        m_host->shutdown();
+    if (m_net)
+        m_net->shutdown();
+    qApp->quit();
+    e->accept();
 }
 
 bool MainWindow::event(QEvent *e)

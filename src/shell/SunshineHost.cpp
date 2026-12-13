@@ -232,7 +232,8 @@ bool SunshineHost::startHost(QString *detail)
 
     m_proc = new QProcess(this);
     m_proc->setProgram(exe);
-    m_proc->setArguments({configPath()});
+    // system_tray=false：被控端由主程序托管，不再单独占一个系统托盘图标
+    m_proc->setArguments({configPath(), QStringLiteral("system_tray=false")});
     // 被控端要按自己所在目录找 assets，工作目录必须跟着走
     m_proc->setWorkingDirectory(QFileInfo(exe).absolutePath());
     m_proc->setProcessChannelMode(QProcess::MergedChannels);
@@ -271,6 +272,22 @@ void SunshineHost::stopHost()
             });
         }
     }
+    m_portUp = false;
+}
+
+void SunshineHost::shutdown()
+{
+    if (!m_proc)
+        return;
+    QProcess *proc = m_proc;
+    m_proc = nullptr;
+    proc->disconnect(this);
+    proc->terminate();
+    if (!proc->waitForFinished(3000)) {
+        proc->kill();
+        proc->waitForFinished(1000);
+    }
+    proc->deleteLater();
     m_portUp = false;
 }
 

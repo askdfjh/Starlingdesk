@@ -267,16 +267,11 @@ void DevicesPage::addCard(const Device &d)
 
     row->addLayout(info, 1);
 
-    auto *pairBtn = new QPushButton(QStringLiteral("配对"));
-    pairBtn->setEnabled(d.online);
-    connect(pairBtn, &QPushButton::clicked, this, [this, ip = d.ip] { emit pairRequested(ip); });
-
     auto *connBtn = new QPushButton(QStringLiteral("连接"));
     connBtn->setObjectName(QStringLiteral("primary"));
     connBtn->setEnabled(d.online);
     connect(connBtn, &QPushButton::clicked, this, [this, ip = d.ip] { emit connectRequested(ip); });
 
-    row->addWidget(pairBtn);
     row->addWidget(connBtn);
 
     m_list->insertWidget(m_list->count() - 1, card);
@@ -465,18 +460,6 @@ SettingsPage::SettingsPage(QWidget *parent)
     syncThemeButtons();
     addRow(QStringLiteral("外观皮肤"), segWrap, true);
 
-    // 关闭窗口最小化到托盘
-    m_traySwitch = new ToggleSwitch;
-    {
-        QSettings ui;
-        m_traySwitch->setChecked(ui.value(QStringLiteral("ui/minimizeToTray"), true).toBool());
-    }
-    connect(m_traySwitch, &QAbstractButton::toggled, this, [](bool on) {
-        QSettings ui;
-        ui.setValue(QStringLiteral("ui/minimizeToTray"), on);
-    });
-    addRow(QStringLiteral("关闭窗口最小化到托盘"), m_traySwitch, true);
-
     // 硬件解码
     auto *dec = new QLabel(QStringLiteral("%1 · 自动").arg(platformEncoderLabel()));
     dec->setObjectName(QStringLiteral("dim"));
@@ -493,11 +476,6 @@ void SettingsPage::syncThemeButtons()
     setProp(m_autoBtn, "active", m == ThemeManager::Mode::Auto);
     setProp(m_lightBtn, "active", m == ThemeManager::Mode::Light);
     setProp(m_darkBtn, "active", m == ThemeManager::Mode::Dark);
-}
-
-bool SettingsPage::minimizeToTray() const
-{
-    return m_traySwitch->isChecked();
 }
 
 // ==================== AuthPage ====================

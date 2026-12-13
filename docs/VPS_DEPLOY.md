@@ -186,7 +186,7 @@ https://sd.example.com:8443 {
 3. 调用 `/authd/v1/login` 返回包含 `server`、`authkey`、`pairkey` 的 `200` JSON；再次登录应返回同一个 `pairkey`，以及一个全新的完整 `authkey`（`hskey-auth-` 前缀后至少 77 字符，不能是 16 位脱敏前缀）。
 4. 密码错误连续 5 次后，同一 IP 的第 6 次登录返回 `429`。
 5. 两台设备使用同一账号登录后互相可见，且另一测试账号 `test2` 无法看到 `test1` 的设备。
-6. 点击「配对」与「连接」，确认可自动完成 PIN 提交并建立 Moonlight 串流。
+6. 点击「连接」，确认首次连接时自动完成配对 PIN 提交并建立 Moonlight 串流。
 
 ## 7. 无 VPS 方案：家里电脑 + Cloudflare Tunnel
 

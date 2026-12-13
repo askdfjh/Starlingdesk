@@ -81,15 +81,12 @@ class SettingsPage : public QWidget {
 public:
     explicit SettingsPage(QWidget *parent = nullptr);
 
-    bool minimizeToTray() const;
-
 private:
     void syncThemeButtons();
 
     QPushButton *m_autoBtn = nullptr;
     QPushButton *m_lightBtn = nullptr;
     QPushButton *m_darkBtn = nullptr;
-    ToggleSwitch *m_traySwitch = nullptr;
 };
 
 // ---------- 4. 登录 / 注册页 ----------

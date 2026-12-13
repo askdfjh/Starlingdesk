@@ -223,6 +223,32 @@ void Tailnet::pollDaemon(int attempt)
     });
 }
 
+void Tailnet::shutdown()
+{
+    m_statusTimer->stop();
+    if (m_statusProc) {
+        m_statusProc->kill();
+        m_statusProc->deleteLater();
+        m_statusProc = nullptr;
+    }
+    if (m_loginProc) {
+        m_loginProc->kill();
+        m_loginProc->deleteLater();
+        m_loginProc = nullptr;
+    }
+    if (m_daemonProc) {
+        QProcess *proc = m_daemonProc;
+        m_daemonProc = nullptr;
+        proc->disconnect(this);
+        proc->terminate();
+        if (!proc->waitForFinished(3000)) {
+            proc->kill();
+            proc->waitForFinished(1000);
+        }
+        proc->deleteLater();
+    }
+}
+
 void Tailnet::requestRefresh()
 {
     if (m_statusProc)
