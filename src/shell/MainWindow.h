@@ -77,5 +77,6 @@ private:
     bool m_hostAuto = false;
     bool m_manualLogin = false;
     bool m_lastNetOk = false;
+    bool m_awaitingPeer = false;
     QString m_lastSignature;
 };

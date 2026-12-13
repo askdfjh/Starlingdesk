@@ -240,7 +240,8 @@ QString SunshineHost::writeTrustState(const QVector<PeerDevice> &peers)
 
 void SunshineHost::applyTrustedDevices(const QVector<PeerDevice> &peers)
 {
-    if (!m_identity || peers.isEmpty() || pairKey().isEmpty())
+    // peers 为空也要执行：账号下设备被全部解绑时要清掉残留的 named_devices
+    if (!m_identity || pairKey().isEmpty())
         return;
 
     // 只在信任名单真的变了才动 Sunshine，避免每轮刷新都重启

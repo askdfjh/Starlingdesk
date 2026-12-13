@@ -9,7 +9,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
-#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
@@ -32,13 +31,13 @@ DeviceIdentity::DeviceIdentity(QObject *parent)
     : QObject(parent)
     , m_net(new QNetworkAccessManager(this))
 {
-    // 公钥同步走公网账号服务，但也可能部署在私网；统一不经过系统代理
-    m_net->setProxy(QNetworkProxy::NoProxy);
-    loadCache();
+    // 与登录链路保持一致，沿用系统代理（部分网络只能经代理访问 VPS）；
+    // 只有 100.64.x.x 私网探测才用 privateNetworkManager() 显式禁用代理
     const QSettings settings;
     const QString user = settings.value(QStringLiteral("account/username")).toString();
     if (user == settings.value(QStringLiteral("account/token_user")).toString())
         m_token = settings.value(QStringLiteral("account/token")).toString();
+    loadCache();
 }
 
 QString DeviceIdentity::dir() const
@@ -125,6 +124,16 @@ bool DeviceIdentity::writePrivate(const QString &path, const QByteArray &data)
 
 void DeviceIdentity::setToken(const QString &token)
 {
+    // 换号或登出：旧账号的设备公钥不能再被当成当前账号写进本机 Sunshine
+    const QSettings settings;
+    const QString user = settings.value(QStringLiteral("account/username")).toString();
+    const QString owner = settings.value(QStringLiteral("identity/devices_user")).toString();
+    if (token.isEmpty() || owner != user) {
+        m_peers.clear();
+        QSettings cache;
+        cache.remove(QStringLiteral("identity/devices"));
+        cache.remove(QStringLiteral("identity/devices_user"));
+    }
     m_token = token;
     m_clock.invalidate();
 }
@@ -220,11 +229,8 @@ void DeviceIdentity::sync(bool force)
         emit syncFinished(false, error);
         return;
     }
-    if (readPem(hostCertPath()).isEmpty()) {
-        // 被控端还没启动过，证书由 Sunshine 首次启动时生成，稍后自动重试
-        emit syncFinished(false, QStringLiteral("被控端证书尚未生成"));
-        return;
-    }
+    // 纯主控端没有 host.pem 也要同步：先把自己的客户端公钥与设备表拉回来，
+    // 以后开启被控时 Sunshine 生成证书后下一轮自然补传
     upload();
 }
 
@@ -242,7 +248,9 @@ void DeviceIdentity::upload()
     body.insert(QStringLiteral("hostname"), QSysInfo::machineHostName());
     body.insert(QStringLiteral("client_cert"), clientCertPem());
     body.insert(QStringLiteral("host_cert"), hostCert);
-    body.insert(QStringLiteral("host_uniqueid"), hostUniqueId());
+    // 没有主机证书就不上报主机标识，避免对端把它当成一台可被控的机器
+    body.insert(QStringLiteral("host_uniqueid"),
+                hostCert.isEmpty() ? QString() : hostUniqueId());
 
     QNetworkRequest req(QUrl(authdUrl() + QStringLiteral("/authd/v1/devices/certs")));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -400,6 +408,10 @@ QVector<PeerDevice> DeviceIdentity::parseDevices(const QJsonObject &root)
 void DeviceIdentity::loadCache()
 {
     const QSettings settings;
+    const QString user = settings.value(QStringLiteral("account/username")).toString();
+    const QString owner = settings.value(QStringLiteral("identity/devices_user")).toString();
+    if (user.isEmpty() || owner != user)
+        return; // 缓存属于别的账号（或尚未同步过），不能拿来用
     const QByteArray raw = settings.value(QStringLiteral("identity/devices")).toByteArray();
     if (raw.isEmpty())
         return;
@@ -408,6 +420,8 @@ void DeviceIdentity::loadCache()
 
 void DeviceIdentity::saveCache()
 {
+    const QSettings settings;
+    const QString user = settings.value(QStringLiteral("account/username")).toString();
     QJsonArray list;
     for (const PeerDevice &peer : m_peers) {
         QJsonObject obj;
@@ -420,6 +434,8 @@ void DeviceIdentity::saveCache()
     }
     QJsonObject root;
     root.insert(QStringLiteral("devices"), list);
-    QSettings().setValue(QStringLiteral("identity/devices"),
-                         QJsonDocument(root).toJson(QJsonDocument::Compact));
+    QSettings cache;
+    cache.setValue(QStringLiteral("identity/devices"),
+                   QJsonDocument(root).toJson(QJsonDocument::Compact));
+    cache.setValue(QStringLiteral("identity/devices_user"), user);
 }

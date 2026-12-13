@@ -508,6 +508,8 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 
 void MainWindow::connectTo(const QString &ip)
 {
+    if (m_awaitingPeer)
+        return;
     // 零配对：客户端证书与被控端证书都已通过账号服务同步，点连接直接串流
     QString hostname;
     for (const Device &d : m_devices) {
@@ -540,7 +542,31 @@ void MainWindow::connectResolved(const QString &ip, const QString &uniqueId)
     if (!uniqueId.isEmpty()) {
         const PeerDevice *peer = m_identity->peerByUniqueId(uniqueId);
         if (!peer) {
-            m_devicesPage->setStatus(QStringLiteral("对端公钥尚未同步，请稍后重试"));
+            if (m_identity->token().isEmpty()) {
+                m_devicesPage->setStatus(QStringLiteral("请先登录账号"));
+                return;
+            }
+            // 内网 serverinfo 通常比公网公钥同步先返回；等本次同步结束再判断一次，
+            // 否则刚登录/刚新增设备时第一次点击必然失败
+            m_awaitingPeer = true;
+            m_devicesPage->setStatus(QStringLiteral("正在同步对端公钥…"));
+            connect(m_identity, &DeviceIdentity::syncFinished, this,
+                    [this, ip, uniqueId](bool ok, const QString &error) {
+                m_awaitingPeer = false;
+                const PeerDevice *found = m_identity->peerByUniqueId(uniqueId);
+                if (!found) {
+                    m_devicesPage->setStatus(
+                        ok ? QStringLiteral("对端尚未开启被控")
+                           : QStringLiteral("公钥同步失败：%1").arg(error));
+                    return;
+                }
+                QString prepareError;
+                if (!m_identity->prepareMoonlight(*found, ip, &prepareError)) {
+                    m_devicesPage->setStatus(QStringLiteral("无法准备串流：%1").arg(prepareError));
+                    return;
+                }
+                launchStream(ip);
+            }, Qt::SingleShotConnection);
             m_identity->sync(true);
             return;
         }
