@@ -84,7 +84,13 @@ build_client() {
 
 build_shell() {
     log "构建图形壳"
-    cmake -S "$ROOT" -B "$BUILD/shell" -G Ninja -DCMAKE_BUILD_TYPE=Release
+    local args=(-DCMAKE_BUILD_TYPE=Release)
+    # 私有部署：private/server-url.txt（不入库）提供默认控制面/账号服务地址
+    if [ -f "$ROOT/private/server-url.txt" ]; then
+        args+=(-DRD_LOGIN_SERVER="$(tr -d '[:space:]' < "$ROOT/private/server-url.txt")")
+        log "注入私有服务器地址（private/server-url.txt）"
+    fi
+    cmake -S "$ROOT" -B "$BUILD/shell" -G Ninja "${args[@]}"
     cmake --build "$BUILD/shell" --target remotedesk -j "$JOBS"
     cp -f "$BUILD/shell/src/shell/remotedesk" "$BIN/remotedesk"
 }

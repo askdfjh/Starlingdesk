@@ -24,3 +24,6 @@ RemoteDesk整体计划.md
 
 # 服务端
 server/
+
+# 私有部署配置（真实服务器地址等，进私人仓库）
+private/

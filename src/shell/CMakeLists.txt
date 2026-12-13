@@ -22,6 +22,12 @@ add_executable(remotedesk WIN32
 
 target_link_libraries(remotedesk PRIVATE Qt6::Widgets Qt6::Network)
 
+# 私有部署配置：构建时注入默认服务器地址，未提供则用代码内占位符
+set(RD_LOGIN_SERVER "" CACHE STRING "默认控制面/账号服务地址")
+if(RD_LOGIN_SERVER)
+    target_compile_definitions(remotedesk PRIVATE RD_DEFAULT_LOGIN_SERVER="${RD_LOGIN_SERVER}")
+endif()
+
 if(WIN32)
     # 图标与清单随 exe 走，资源管理器里显示正常图标
     set(RD_RC "${CMAKE_SOURCE_DIR}/packaging/windows/app.rc")

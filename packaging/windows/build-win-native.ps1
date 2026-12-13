@@ -50,12 +50,24 @@ if (-not (Test-Path $ico)) {
 
 $env:Path = "$MingwDir\bin;$QtDir\bin;$env:Path"
 
+# 私有部署：private/server-url.txt（不入库）提供默认控制面/账号服务地址
+$rdLoginArgs = @()
+$serverUrlFile = Join-Path $Root "private\server-url.txt"
+if (Test-Path $serverUrlFile) {
+    $serverUrl = (Get-Content $serverUrlFile -Raw).Trim()
+    if ($serverUrl) {
+        $rdLoginArgs += "-DRD_LOGIN_SERVER=$serverUrl"
+        Write-Host "==> 注入私有服务器地址（private/server-url.txt）"
+    }
+}
+
 & $cmake -S $Root -B $BuildDir -G Ninja `
     -DCMAKE_BUILD_TYPE=Release `
     -DCMAKE_MAKE_PROGRAM="$ninja" `
     -DCMAKE_PREFIX_PATH="$QtDir" `
     -DCMAKE_C_COMPILER="$MingwDir\bin\gcc.exe" `
-    -DCMAKE_CXX_COMPILER="$MingwDir\bin\g++.exe"
+    -DCMAKE_CXX_COMPILER="$MingwDir\bin\g++.exe" `
+    @rdLoginArgs
 if ($LASTEXITCODE -ne 0) { throw "cmake 配置失败" }
 
 & $cmake --build $BuildDir -j 8

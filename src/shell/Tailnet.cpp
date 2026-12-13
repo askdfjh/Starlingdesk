@@ -36,7 +36,12 @@ QString exeSuffix()
 }
 
 // 控制面与账号服务地址。节点身份本身落盘在各机器上，这里只是入口 URL，不算凭据。
-const char *kLoginServer = "https://your-server.example.com:8443";
+// 自建部署：把真实地址写进 private/server-url.txt，构建脚本会作为
+// RD_DEFAULT_LOGIN_SERVER 宏注入；也可运行时用 RD_LOGIN_SERVER 覆盖。
+#ifndef RD_DEFAULT_LOGIN_SERVER
+#define RD_DEFAULT_LOGIN_SERVER "https://your-server.example.com:8443"
+#endif
+const char *kLoginServer = RD_DEFAULT_LOGIN_SERVER;
 
 QString loginServer()
 {
