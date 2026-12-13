@@ -23,6 +23,7 @@ private slots:
     void refresh();
     void onAllowToggled(bool on);
     void onLoginClicked();
+    void onRegisterClicked();
 
 private:
     void clearDevices();
@@ -38,6 +39,7 @@ private:
     QLineEdit *m_userEdit = nullptr;
     QLineEdit *m_passEdit = nullptr;
     QPushButton *m_loginBtn = nullptr;
+    QPushButton *m_registerBtn = nullptr;
     QLabel *m_loginHint = nullptr;
     QLabel *m_account = nullptr;
     QLabel *m_local = nullptr;

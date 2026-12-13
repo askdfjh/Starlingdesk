@@ -237,11 +237,11 @@ begin
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-App');
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Ports-TCP');
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Ports-UDP');
+  // Tailscaled 需要公网/局域网 UDP 打洞，保持全网放行；被控端与端口段仅允许 Starling 虚拟网段（100.64.0.0/10）
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Tailscaled dir=in action=allow program="' + Tailscaled + '" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Sunshine dir=in action=allow program="' + Sunshine + '" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-App dir=in action=allow program="' + App + '\Starlingdesk.exe" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Ports-TCP dir=in action=allow protocol=TCP localport=47984-48010 enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Ports-UDP dir=in action=allow protocol=UDP localport=47998-48010 enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Sunshine dir=in action=allow program="' + Sunshine + '" remoteip=100.64.0.0/10 enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Ports-TCP dir=in action=allow protocol=TCP localport=47984-48010 remoteip=100.64.0.0/10 enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Ports-UDP dir=in action=allow protocol=UDP localport=47998-48010 remoteip=100.64.0.0/10 enable=yes profile=any');
 
   // Sunshine Web 凭据不在这里写：口令由账号服务在登录时下发，
   // 壳启动被控端前用 `sunshine --creds` 写入，安装包内不含任何固定凭据。

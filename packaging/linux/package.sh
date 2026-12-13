@@ -111,8 +111,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/opt/starlingdesk/bin/tailscaled --state=/var/lib/starlingdesk/tailscaled.state --socket=/run/starlingdesk/tailscaled.sock --port=41641 --tun=starlingdesk0
-# 桌面程序以普通用户身份连这个套接字，所以放开本地权限
-ExecStartPost=/bin/sh -c 'chmod 0666 /run/starlingdesk/tailscaled.sock 2>/dev/null || true'
+# 仅向 starlingdesk 组开放套接字读写，避免 0666 暴露给本机所有用户
+ExecStartPost=/bin/sh -c 'chgrp starlingdesk /run/starlingdesk/tailscaled.sock 2>/dev/null || true; chmod 0660 /run/starlingdesk/tailscaled.sock 2>/dev/null || true'
 RuntimeDirectory=starlingdesk
 StateDirectory=starlingdesk
 Restart=always
@@ -189,6 +189,10 @@ chmod 755 /opt/starlingdesk/bin/sunshine
 # KMS 采集所需能力，装完直接可用
 setcap 'cap_sys_admin,cap_sys_nice+ep' /opt/starlingdesk/bin/sunshine || true
 if command -v systemctl >/dev/null 2>&1; then
+    getent group starlingdesk >/dev/null 2>&1 || groupadd --system starlingdesk || true
+    if [ -n "$SUDO_USER" ]; then
+        usermod -aG starlingdesk "$SUDO_USER" 2>/dev/null || true
+    fi
     systemctl daemon-reload || true
     systemctl enable starlingdesk-tailscaled.service || true
     systemctl restart starlingdesk-tailscaled.service || true
@@ -199,6 +203,8 @@ if command -v systemctl >/dev/null 2>&1; then
         while [ $i -lt 10 ] && [ ! -S /run/starlingdesk/tailscaled.sock ]; do
             sleep 0.5; i=$((i+1))
         done
+        # 当前桌面会话尚未刷新附加组时，用 ACL 让安装用户立即免注销可用
+        command -v setfacl >/dev/null 2>&1 && setfacl -m "u:${SUDO_USER}:rw" /run/starlingdesk/tailscaled.sock 2>/dev/null || true
         /opt/starlingdesk/bin/tailscale --socket=/run/starlingdesk/tailscaled.sock \
             set --operator="$SUDO_USER" 2>/dev/null || true
     fi

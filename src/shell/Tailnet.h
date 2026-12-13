@@ -48,8 +48,10 @@ public:
 
     TailnetState refresh();
 
-    // 登录账号服务并接入。账号不存在时该账号服务侧自动完成注册。
+    // 登录已有账号。401 直接报错，不会静默注册。
     void login(const QString &user, const QString &password);
+    // 注册新账号成功后自动登录；账号已存在则提示直接登录。
+    void registerAndLogin(const QString &user, const QString &password);
 
 signals:
     void loginFinished(bool ok, const QString &error);
@@ -85,7 +87,6 @@ private:
     bool m_probed = false;
     bool m_loggingIn = false;
     bool m_operatorRetried = false;
-    bool m_conflictRetried = false;
     QHash<QString, qint64> m_poked;
     QNetworkAccessManager *m_auth = nullptr;
     QProcess *m_daemonProc = nullptr;

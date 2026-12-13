@@ -9,9 +9,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QThread>
+
+#include <algorithm>
 
 namespace {
 
@@ -77,8 +80,7 @@ bool SunshineHost::running() const
 
 bool SunshineHost::ensureCredentials(QString *detail)
 {
-    const QString exe = binary();
-    if (exe.isEmpty()) {
+    if (binary().isEmpty()) {
         *detail = QStringLiteral("缺少 sunshine 组件");
         return false;
     }
@@ -114,13 +116,40 @@ bool SunshineHost::ensureCredentials(QString *detail)
     if (QFile::exists(path) && !QFile::exists(backup))
         QFile::copy(path, backup);
 
-    // 配置文件路径必须放在 --creds 之前（Sunshine 解析到 -- 就停止，后面不再认位置参数）
-    QProcess proc;
-    proc.start(exe, {conf, QStringLiteral("--creds"), QString::fromLatin1(kUser), pass});
-    if (!proc.waitForFinished(15000) || proc.exitCode() != 0) {
+    // 直接按 Sunshine 格式写入（SHA256(password + salt) 大写十六进制），
+    // 避免命令行 --creds 在进程列表中明文暴露全账号共享的 pairkey
+    QJsonObject obj;
+    QFile existing(path);
+    if (existing.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(existing.readAll());
+        if (doc.isObject())
+            obj = doc.object();
+    }
+
+    static const char kAlphabet[] =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    QByteArray salt(16, '\0');
+    auto *rng = QRandomGenerator::system();
+    for (int i = 0; i < salt.size(); ++i)
+        salt[i] = kAlphabet[rng->bounded(int(sizeof(kAlphabet) - 1))];
+
+    // Sunshine 的 hex 输出按字节逆序（util::hex 默认 rev=false），这里必须同样反转
+    QByteArray digest = QCryptographicHash::hash(
+        pass.toUtf8() + salt, QCryptographicHash::Sha256);
+    std::reverse(digest.begin(), digest.end());
+    const QByteArray hash = digest.toHex().toUpper();
+    obj.insert(QStringLiteral("username"), QString::fromLatin1(kUser));
+    obj.insert(QStringLiteral("salt"), QString::fromLatin1(salt));
+    obj.insert(QStringLiteral("password"), QString::fromLatin1(hash));
+
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         *detail = QStringLiteral("写入被控端凭据失败");
         return false;
     }
+    out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    out.close();
     return true;
 }
 

@@ -133,7 +133,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_loginBtn = new QPushButton(QStringLiteral("登录"));
     m_loginBtn->setObjectName(QStringLiteral("primary"));
 
-    m_loginHint = makeLabel(QStringLiteral("首次输入的账号密码将直接创建账号"), QStringLiteral("dim"));
+    m_registerBtn = new QPushButton(QStringLiteral("注册新账号"));
+
+    m_loginHint = makeLabel(QStringLiteral("首次使用请点「注册新账号」"), QStringLiteral("dim"));
     m_loginHint->setWordWrap(true);
 
     m_loginBack = new QPushButton(QStringLiteral("返回设备列表"));
@@ -147,6 +149,7 @@ MainWindow::MainWindow(QWidget *parent)
     loginBox->addWidget(m_userEdit);
     loginBox->addWidget(m_passEdit);
     loginBox->addWidget(m_loginBtn);
+    loginBox->addWidget(m_registerBtn);
     loginBox->addWidget(m_loginHint);
     loginBox->addWidget(m_loginBack);
     loginLay->addLayout(loginBox);
@@ -162,6 +165,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_net, &Tailnet::loginFinished, this, [this](bool ok, const QString &error) {
         m_loginBtn->setEnabled(true);
         m_loginBtn->setText(QStringLiteral("登录"));
+        m_registerBtn->setEnabled(true);
+        m_registerBtn->setText(QStringLiteral("注册新账号"));
         if (ok) {
             m_loginHint->clear();
             m_manualLogin = false;
@@ -173,6 +178,7 @@ MainWindow::MainWindow(QWidget *parent)
         }
     });
     connect(m_loginBtn, &QPushButton::clicked, this, &MainWindow::onLoginClicked);
+    connect(m_registerBtn, &QPushButton::clicked, this, &MainWindow::onRegisterClicked);
     connect(m_passEdit, &QLineEdit::returnPressed, this, &MainWindow::onLoginClicked);
 
     m_pairing = new Pairing(this);
@@ -206,9 +212,27 @@ void MainWindow::onLoginClicked()
     }
     m_loginBtn->setEnabled(false);
     m_loginBtn->setText(QStringLiteral("接入中…"));
+    m_registerBtn->setEnabled(false);
     m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
     m_loginHint->setText(QStringLiteral("正在接入…"));
     m_net->login(user, pass);
+}
+
+void MainWindow::onRegisterClicked()
+{
+    const QString user = m_userEdit->text().trimmed();
+    const QString pass = m_passEdit->text();
+    if (user.isEmpty() || pass.isEmpty()) {
+        m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
+        m_loginHint->setText(QStringLiteral("请输入账号和密码"));
+        return;
+    }
+    m_loginBtn->setEnabled(false);
+    m_registerBtn->setEnabled(false);
+    m_registerBtn->setText(QStringLiteral("注册中…"));
+    m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
+    m_loginHint->setText(QStringLiteral("正在创建账号…"));
+    m_net->registerAndLogin(user, pass);
 }
 
 void MainWindow::showDevicePage()
@@ -322,7 +346,7 @@ void MainWindow::refresh()
         showLoginPage();
         m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
         if (m_loginBtn->isEnabled() && m_loginHint->text().isEmpty())
-            m_loginHint->setText(QStringLiteral("首次输入的账号密码将直接创建账号"));
+            m_loginHint->setText(QStringLiteral("首次使用请点「注册新账号」"));
         return;
     }
     if (!m_manualLogin)
