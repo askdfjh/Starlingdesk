@@ -206,7 +206,7 @@ void DevicesPage::setDevices(const QList<Device> &devices)
         auto *empty = new QLabel(QStringLiteral("暂无其他设备"));
         empty->setObjectName(QStringLiteral("dim"));
         empty->setAlignment(Qt::AlignCenter);
-        m_list->insertWidget(0, empty);
+        m_list->insertWidget(0, empty, 0, Qt::AlignHCenter);
     }
 }
 

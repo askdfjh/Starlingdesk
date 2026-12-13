@@ -15,19 +15,24 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
+#include <QPainter>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
 #include <QSharedPointer>
+#include <QSizePolicy>
 #include <QStackedWidget>
 #include <QStringList>
 #include <QStyle>
+#include <QStyleOptionButton>
+#include <QStylePainter>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -38,6 +43,103 @@ constexpr int kDevicesIdx = 0;
 constexpr int kHostIdx = 1;
 constexpr int kSettingsIdx = 2;
 constexpr int kAuthIdx = 3;
+
+} // namespace
+
+// 侧边栏导航项：左侧线性图标 + 文字 + 右侧徽标/权限点，背景仍交给 QSS 绘制。
+class NavButton : public QPushButton {
+public:
+    explicit NavButton(const QString &text, QWidget *parent = nullptr)
+        : QPushButton(parent), m_text(text)
+    {
+        setCursor(Qt::PointingHandCursor);
+        setMinimumHeight(32);
+        setIconSize(QSize(16, 16));
+    }
+
+    void setBadge(const QString &text)
+    {
+        if (m_badge == text)
+            return;
+        m_badge = text;
+        update();
+    }
+
+    void setDotVisible(bool on)
+    {
+        if (m_dot == on)
+            return;
+        m_dot = on;
+        update();
+    }
+
+    void setContentColor(const QColor &color)
+    {
+        if (m_color == color)
+            return;
+        m_color = color;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QStylePainter p(this);
+        QStyleOptionButton opt;
+        initStyleOption(&opt);
+        opt.text.clear();
+        opt.icon = QIcon();
+        p.drawControl(QStyle::CE_PushButton, opt);
+
+        const QRect content = rect().adjusted(10, 0, -10, 0);
+        const int iconSize = 16;
+        const QPixmap pm = icon().pixmap(QSize(iconSize, iconSize));
+        if (!pm.isNull())
+            p.drawPixmap(content.left(), (height() - iconSize) / 2, pm);
+
+        QColor fg = m_color;
+        if (underMouse() && !property("active").toBool())
+            fg = fg.darker(130);
+
+        QFont f = font();
+        f.setPixelSize(12);
+        f.setWeight(property("active").toBool() ? QFont::DemiBold : QFont::Medium);
+
+        int badgeWidth = 0;
+        if (!m_badge.isEmpty()) {
+            QFont bf = font();
+            bf.setPixelSize(11);
+            badgeWidth = QFontMetrics(bf).horizontalAdvance(m_badge);
+            QColor bc = fg;
+            bc.setAlphaF(0.72);
+            p.setFont(bf);
+            p.setPen(bc);
+            p.drawText(QRect(content.right() - badgeWidth, 0, badgeWidth, height()),
+                       Qt::AlignRight | Qt::AlignVCenter, m_badge);
+            badgeWidth += 8;
+        } else if (m_dot) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(QStringLiteral("#d97706")));
+            p.drawEllipse(QPointF(content.right() - 3.5, height() / 2.0), 3.5, 3.5);
+            badgeWidth = 15;
+        }
+
+        const int textLeft = content.left() + iconSize + 8;
+        const QRect textRect(textLeft, 0, content.right() - badgeWidth - textLeft, height());
+        p.setFont(f);
+        p.setPen(fg);
+        const QString elided = QFontMetrics(f).elidedText(m_text, Qt::ElideRight, textRect.width());
+        p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+    }
+
+private:
+    QString m_text;
+    QString m_badge;
+    bool m_dot = false;
+    QColor m_color;
+};
+
+namespace {
 
 void setActiveProp(QPushButton *btn, bool active)
 {
@@ -64,15 +166,15 @@ MainWindow::MainWindow(QWidget *parent)
     // ---------- 左侧纤细导航栏 ----------
     m_sidebar = new QFrame;
     m_sidebar->setObjectName(QStringLiteral("sidebar"));
-    m_sidebar->setFixedWidth(184);
+    m_sidebar->setFixedWidth(192);
 
     auto *sideLay = new QVBoxLayout(m_sidebar);
     sideLay->setContentsMargins(10, 14, 10, 12);
     sideLay->setSpacing(4);
 
-    m_navDevices = new QPushButton(QStringLiteral("设备"));
-    m_navHost = new QPushButton(QStringLiteral("被控"));
-    m_navSettings = new QPushButton(QStringLiteral("设置"));
+    m_navDevices = new NavButton(QStringLiteral("设备"));
+    m_navHost = new NavButton(QStringLiteral("被控"));
+    m_navSettings = new NavButton(QStringLiteral("设置"));
     for (auto *b : {m_navDevices, m_navHost, m_navSettings}) {
         b->setObjectName(QStringLiteral("navBtn"));
         b->setCursor(Qt::PointingHandCursor);
@@ -92,11 +194,17 @@ MainWindow::MainWindow(QWidget *parent)
     auto *accCard = new QPushButton;
     accCard->setObjectName(QStringLiteral("accountCard"));
     accCard->setCursor(Qt::PointingHandCursor);
+    // QPushButton 的 sizeHint 不包含子布局，必须给最小高度，否则账号/IP 会被裁成一条白条
+    accCard->setMinimumHeight(48);
+    accCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *accLay = new QVBoxLayout(accCard);
     accLay->setContentsMargins(10, 8, 10, 8);
     accLay->setSpacing(2);
     m_sideAccount = new QLabel(QStringLiteral("● 连接中…"));
     ThemeManager::setTone(m_sideAccount, "muted");
+    QFont accFont = m_sideAccount->font();
+    accFont.setPixelSize(12);
+    m_sideAccount->setFont(accFont);
     m_sideIp = new QLabel(QStringLiteral("—"));
     m_sideIp->setObjectName(QStringLiteral("tag"));
     QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
@@ -230,8 +338,11 @@ void MainWindow::updateNavIcons()
     m_navDevices->setIcon(Icons::navDevices(idx == kDevicesIdx ? accent : muted));
     m_navHost->setIcon(Icons::navHost(idx == kHostIdx ? accent : muted));
     m_navSettings->setIcon(Icons::navSettings(idx == kSettingsIdx ? accent : muted));
+    m_navDevices->setContentColor(idx == kDevicesIdx ? accent : muted);
+    m_navHost->setContentColor(idx == kHostIdx ? accent : muted);
+    m_navSettings->setContentColor(idx == kSettingsIdx ? accent : muted);
     for (auto *b : {m_navDevices, m_navHost, m_navSettings})
-        b->setIconSize(QSize(15, 15));
+        b->setIconSize(QSize(16, 16));
 }
 
 void MainWindow::setupShortcuts()
@@ -301,13 +412,16 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
     m_lastNetOk = st.ok;
     if (PlatformPermissions::needsSystemPermissionCheck()) {
         const auto ps = PlatformPermissions::query();
-        m_devicesPage->setMissingPermissions(!ps.screenRecording || !ps.accessibility);
+        const bool missing = !ps.screenRecording || !ps.accessibility;
+        m_devicesPage->setMissingPermissions(missing);
         m_hostPage->refreshPermissions(st.ok);
+        m_navHost->setDotVisible(missing);
     }
 
     if (!st.ok) {
         m_devicesPage->clearDevices();
         m_lastSignature.clear();
+        m_navDevices->setBadge(QString());
         const QString err = st.error.isEmpty() ? QStringLiteral("网络层未就绪") : st.error;
         m_sideAccount->setText(QStringLiteral("● %1").arg(err));
         ThemeManager::setTone(m_sideAccount, "error");
@@ -325,6 +439,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_authPage->setBackVisible(false);
         m_devicesPage->clearDevices();
         m_lastSignature.clear();
+        m_navDevices->setBadge(QString());
         switchPage(kAuthIdx);
         return;
     }
@@ -348,6 +463,12 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_sideIp->setText(st.selfIp.isEmpty() ? QStringLiteral("—") : st.selfIp);
         m_hostPage->setSelfIp(st.selfIp);
         m_devicesPage->setDevices(st.devices);
+        int online = 0;
+        for (const Device &d : st.devices) {
+            if (d.online)
+                ++online;
+        }
+        m_navDevices->setBadge(online > 0 ? QString::number(online) : QString());
     }
 
     const bool hostOn = m_host->running();

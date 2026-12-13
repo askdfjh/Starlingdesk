@@ -58,13 +58,16 @@ inline QIcon navHost(const QColor &color)
 inline QIcon navSettings(const QColor &color)
 {
     return render(16, color, [](QPainter &p, qreal) {
-        p.drawEllipse(QPointF(8.0, 8.0), 2.3, 2.3);
-        for (int i = 0; i < 6; ++i) {
-            const qreal a = i * M_PI / 3.0;
-            const qreal c = std::cos(a), s = std::sin(a);
-            p.drawLine(QPointF(8.0 + 4.2 * c, 8.0 + 4.2 * s),
-                       QPointF(8.0 + 6.0 * c, 8.0 + 6.0 * s));
+        // 齿轮：外环 + 8 个齿 + 中心孔
+        p.drawEllipse(QPointF(8.0, 8.0), 4.5, 4.5);
+        for (int i = 0; i < 8; ++i) {
+            p.save();
+            p.translate(8.0, 8.0);
+            p.rotate(i * 45.0);
+            p.drawRoundedRect(QRectF(-1.1, -6.8, 2.2, 2.6), 0.9, 0.9);
+            p.restore();
         }
+        p.drawEllipse(QPointF(8.0, 8.0), 1.4, 1.4);
     });
 }
 

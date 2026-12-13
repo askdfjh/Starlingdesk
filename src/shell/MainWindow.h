@@ -14,6 +14,7 @@ class QSystemTrayIcon;
 class AuthPage;
 class DevicesPage;
 class HostPage;
+class NavButton;
 class Pairing;
 class SettingsPage;
 class SunshineHost;
@@ -46,9 +47,9 @@ private:
     void pairWith(const QString &ip);
 
     QFrame *m_sidebar = nullptr;
-    QPushButton *m_navDevices = nullptr;
-    QPushButton *m_navHost = nullptr;
-    QPushButton *m_navSettings = nullptr;
+    NavButton *m_navDevices = nullptr;
+    NavButton *m_navHost = nullptr;
+    NavButton *m_navSettings = nullptr;
     ToggleSwitch *m_sideHostSwitch = nullptr;
     QLabel *m_sideAccount = nullptr;
     QLabel *m_sideIp = nullptr;
