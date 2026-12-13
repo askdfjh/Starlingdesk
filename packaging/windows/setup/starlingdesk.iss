@@ -48,9 +48,8 @@ Source: "{#ROOT}\dist\win\Starlingdesk\*"; DestDir: "{app}"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
-; Sunshine 配置与 Starlingdesk 数据目录放开给普通用户
+; Starlingdesk 数据目录放开给普通用户（Sunshine 配置已迁到用户 LocalAppData）
 Name: "{commonappdata}\Starlingdesk"; Permissions: users-modify
-Name: "{commonappdata}\Sunshine"; Permissions: users-modify
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -77,9 +76,10 @@ Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=Starli
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{commonappdata}\Starlingdesk"
+; 网络层（tailscaled）自己的数据目录
+Type: filesandordirs; Name: "{commonappdata}\Starling"
 ; 旧产品名遗留的数据目录
 Type: filesandordirs; Name: "{commonappdata}\RemoteDesk"
-Type: filesandordirs; Name: "{commonappdata}\Sunshine"
 
 [Code]
 const
@@ -108,6 +108,7 @@ begin
   Result :=
     RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine') or
     RegKeyExists(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine') or
+    RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\SunshineService') or
     DirExists(ExpandConstant('{pf}\Sunshine'));
 end;
 
@@ -149,25 +150,19 @@ end;
 // 只认 binPath 归属，不会误删同名的官方 Tailscale 服务
 function StopOurService(const AName: string): Boolean;
 var
-  TmpFile, Buf: string;
-  Cmd, AppDir: string;
-  R: Integer;
+  ImgPath, AppDir: string;
 begin
   Result := False;
   AppDir := ExpandConstant('{app}');
-  TmpFile := ExpandConstant('{tmp}\rd-svc.txt');
-  Cmd := '/C sc qc ' + AName + ' > "' + TmpFile + '" 2>&1';
-  Exec(ExpandConstant('{cmd}'), Cmd, '', SW_HIDE, ewWaitUntilTerminated, R);
-  if LoadStringFromFile(TmpFile, Buf) then
+  // 直接读注册表 ImagePath（原生 Unicode），避免 sc qc 的 GBK 输出在中文安装路径下匹配失败
+  if RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\' + AName, 'ImagePath', ImgPath) then
   begin
-    // sc qc 输出是 GBK，但路径比较只看 ASCII 片段
-    if Pos(Uppercase(AppDir), Uppercase(Buf)) > 0 then
+    if Pos(Uppercase(AppDir), Uppercase(ImgPath)) > 0 then
     begin
       Result := True;
       RunHidden('sc.exe', 'stop ' + AName);
       RunHidden('sc.exe', 'delete ' + AName);
     end;
-    DeleteFile(TmpFile);
   end;
 end;
 

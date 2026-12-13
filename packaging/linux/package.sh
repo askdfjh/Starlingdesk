@@ -30,7 +30,9 @@ cp -a "$ROOT/build/sunshine/assets/." "$APP/assets/" 2>/dev/null || true
 
 # ---- 收集共享库：把非 glibc 的依赖全部带上 ----
 log "收集运行库"
-BLACKLIST='^(linux-vdso|ld-linux|libc\.so|libm\.so|libdl\.so|libpthread\.so|librt\.so|libresolv\.so|libnss_|libnvidia|libcuda|libEGL_nvidia|libGLX_nvidia)'
+# 排除 glibc 以及与目标机驱动强绑定的 OpenGL/EGL/DRM/Vulkan 栈。
+# 注意：libstdc++/libgcc_s 仍随包，构建机较新的 C++ 运行库是跨发行版兼容的前提。
+BLACKLIST='^(linux-vdso|ld-linux|libc\.so|libm\.so|libdl\.so|libpthread\.so|librt\.so|libresolv\.so|libnss_|libGL\.so|libEGL\.so|libGLX\.so|libGLdispatch\.so|libdrm\.so|libvulkan\.so|libnvidia|libcuda|libEGL_nvidia|libGLX_nvidia)'
 collect() {
     local target="$1" libs lib base
     libs="$(ldd "$target" 2>/dev/null | awk '/=> \//{print $3} /^\//{print $1}' || true)"
@@ -62,6 +64,19 @@ for p in platforms imageformats iconengines platformthemes platforminputcontexts
     [ -d "$QTPLUG/$p" ] && cp -a "$QTPLUG/$p" "$APP/lib/qt6/plugins/" || true
 done
 cp -a "$QTQML/." "$APP/lib/qt6/qml/" 2>/dev/null || true
+
+# 插件自身的依赖也要补收（例如 libqxcb 依赖的 libxcb-cursor 等）。
+# QML 模块只依赖已随包的 Qt 库，不逐个 ldd，避免打包时间被拖长。
+log "收集 Qt 插件依赖"
+JOBS="$(nproc 2>/dev/null || echo 4)"
+TMPLIBS="$(mktemp)"
+find "$APP/lib/qt6/plugins" -type f -name '*.so*' -print0 2>/dev/null \
+    | xargs -0 -r -n1 -P"$JOBS" ldd 2>/dev/null \
+    | awk '/=> \//{print $3} /^\//{print $1}' | sort -u > "$TMPLIBS" || true
+while IFS= read -r lib; do
+    collect "$lib"
+done < "$TMPLIBS"
+rm -f "$TMPLIBS"
 
 # ---- 图标与桌面项 ----
 log "桌面图标"
@@ -243,6 +258,37 @@ Description: 一个安装包就能互相远程控制（直连）
 CTRL
 
 chmod 755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/prerm"
+
+log "生成第三方声明"
+{
+    echo "THIRD-PARTY-NOTICES"
+    echo "==================="
+    echo
+    echo "本安装包包含以下第三方组件，版权归各自作者所有："
+    echo
+    echo "1. Tailscale (tailscaled / tailscale CLI，已按本产品品牌化修改)"
+    echo "   Copyright (c) 2020 Tailscale Inc & contributors. BSD 3-Clause License."
+    echo "   修改后源码：https://github.com/askdfjh/Starlingdesk/tree/main/third_party/tailscale"
+    echo
+    echo "2. Sunshine"
+    echo "   GNU GPL v3。对应源码：https://github.com/askdfjh/Starlingdesk/tree/main/third_party/sunshine"
+    echo
+    echo "3. Moonlight"
+    echo "   GNU GPL v3。对应源码：https://github.com/askdfjh/Starlingdesk/tree/main/third_party/moonlight-qt"
+    echo
+    echo "=================== 1. Tailscale (BSD 3-Clause) ==================="
+    echo
+    cat "$ROOT/third_party/tailscale/LICENSE"
+    echo
+    echo "=================== 2. Sunshine (GPL v3) ========================="
+    echo
+    cat "$ROOT/third_party/sunshine/LICENSE"
+    echo
+    echo "=================== 3. Moonlight (GPL v3) ========================"
+    echo
+    cat "$ROOT/third_party/moonlight-qt/LICENSE"
+} > "$APP/THIRD-PARTY-NOTICES"
+
 mkdir -p "$DIST"
 DEB="$DIST/starlingdesk_${VER}_${ARCH}.deb"
 log "生成 $(basename "$DEB")"

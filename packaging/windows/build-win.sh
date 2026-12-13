@@ -163,13 +163,13 @@ log "生成第三方声明"
     echo
     echo "1. Tailscale (tailscaled / tailscale CLI，已按本产品品牌化修改)"
     echo "   Copyright (c) 2020 Tailscale Inc & contributors. BSD 3-Clause License."
-    echo "   修改后源码与上游一致，见本仓库 third_party/tailscale（含 PATCHES.md）。"
+    echo "   修改后源码与上游一致，见 https://github.com/askdfjh/Starlingdesk/tree/main/third_party/tailscale （含 PATCHES.md）。"
     echo
     echo "2. Sunshine"
-    echo "   GNU GPL v3。对应源码：本仓库 third_party/sunshine。"
+    echo "   GNU GPL v3。对应源码：https://github.com/askdfjh/Starlingdesk/tree/main/third_party/sunshine"
     echo
     echo "3. Moonlight"
-    echo "   GNU GPL v3。对应源码：本仓库 third_party/moonlight-qt。"
+    echo "   GNU GPL v3。对应源码：https://github.com/askdfjh/Starlingdesk/tree/main/third_party/moonlight-qt"
     echo
     echo "4. Wintun (wintun.dll)"
     echo "   Copyright WireGuard LLC。随包分发依据其预编译许可的 API 使用例外条款，"
