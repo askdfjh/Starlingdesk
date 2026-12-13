@@ -5,11 +5,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QCryptographicHash>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QSettings>
 #include <QSslConfiguration>
 #include <QSslSocket>
 #include <QSysInfo>
@@ -46,6 +48,24 @@ QNetworkRequest Pairing::request(const QString &path) const
     ssl.setPeerVerifyMode(QSslSocket::VerifyNone);
     req.setSslConfiguration(ssl);
     return req;
+}
+
+bool Pairing::isPaired(const QString &ip) const
+{
+    return QSettings().value(pairedKey(ip), false).toBool();
+}
+
+void Pairing::markPaired(const QString &ip, bool paired)
+{
+    QSettings().setValue(pairedKey(ip), paired);
+}
+
+QString Pairing::pairedKey(const QString &ip) const
+{
+    // 账号切换后 pairkey 会变，旧配对随之失效
+    const QByteArray id = QCryptographicHash::hash((ip + pairKey()).toUtf8(),
+                                                   QCryptographicHash::Sha1).toHex();
+    return QStringLiteral("pairing/") + QString::fromLatin1(id);
 }
 
 void Pairing::start(const QString &ip)

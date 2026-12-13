@@ -19,12 +19,17 @@ public:
 
     void start(const QString &ip);
 
+    // 配对状态持久化：成功一次后，后续启动不再重复配对
+    bool isPaired(const QString &ip) const;
+    void markPaired(const QString &ip, bool paired);
+
 signals:
     void progress(const QString &text);
     void finished(bool ok, const QString &detail);
 
 private:
     QNetworkRequest request(const QString &path) const;
+    QString pairedKey(const QString &ip) const;
     void pollPending();
     void submitPin(const QString &pairingId, const QString &name);
     void done(bool ok, const QString &detail);

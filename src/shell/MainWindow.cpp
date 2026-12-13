@@ -290,9 +290,9 @@ MainWindow::MainWindow(QWidget *parent)
         const QString ip = m_pendingConnect;
         m_pendingConnect.clear();
         if (ok)
-            m_pairedHosts.insert(ip);
+            m_pairing->markPaired(ip, true);
         // 已经配对过的机器再跑一次 pair 可能失败，仍尝试串流；是否真的未配对由 Moonlight 判断
-        launchStream(ip);
+        launchStream(ip, true);
     });
 
     m_host = new SunshineHost(this);
@@ -502,8 +502,8 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 void MainWindow::connectTo(const QString &ip)
 {
     // 配对是 Moonlight 与 Sunshine 的本地证书交换，用账号下发的 pairkey 自动完成，
-    // 不需要用户手动操作；本会话内成功配对过就直接串流。
-    if (!m_pairedHosts.contains(ip)) {
+    // 不需要用户手动操作；配对成功一次后会持久化，后续启动直接串流。
+    if (!m_pairing->isPaired(ip)) {
         m_pendingConnect = ip;
         m_devicesPage->setStatus(QStringLiteral("正在自动配对 %1 …").arg(ip));
         m_pairing->start(ip);
@@ -512,7 +512,7 @@ void MainWindow::connectTo(const QString &ip)
     launchStream(ip);
 }
 
-void MainWindow::launchStream(const QString &ip)
+void MainWindow::launchStream(const QString &ip, bool retried)
 {
     const QString moonlight = findTool(QStringLiteral("moonlight"));
     if (moonlight.isEmpty()) {
@@ -554,8 +554,20 @@ void MainWindow::launchStream(const QString &ip)
             m_devicesPage->setStatus(QStringLiteral("串流组件启动失败"));
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, proc, output, ip](int code, QProcess::ExitStatus) {
+            [this, proc, output, ip, retried](int code, QProcess::ExitStatus) {
         proc->deleteLater();
+        const QString text = QString::fromUtf8(*output);
+        const bool notPaired = text.contains(QStringLiteral("not paired"), Qt::CaseInsensitive)
+            || text.contains(QStringLiteral("尚未配对"))
+            || text.contains(QStringLiteral("未配对"));
+        if (!retried && notPaired) {
+            // 本地记录说已配对，但 Moonlight 实际没有证书：清标记并重配一次
+            m_pairing->markPaired(ip, false);
+            m_pendingConnect = ip;
+            m_devicesPage->setStatus(QStringLiteral("检测到未配对，正在自动配对…"));
+            m_pairing->start(ip);
+            return;
+        }
         if (code != 0) {
             const QStringList lines =
                 QString::fromUtf8(*output).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
