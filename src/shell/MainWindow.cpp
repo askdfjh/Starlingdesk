@@ -520,7 +520,9 @@ void MainWindow::connectTo(const QString &ip)
     }
 
     const PeerDevice *peer = m_identity->peerFor(ip, hostname);
-    if (peer) {
+    // 对端之前是纯主控端（有主机名但没主机公钥）时不能走快速分支，
+    // 否则 prepareMoonlight 会直接失败；落到下面等一次公钥同步再续连
+    if (peer && !peer->hostCert.isEmpty() && !peer->hostUniqueId.isEmpty()) {
         QString error;
         if (!m_identity->prepareMoonlight(*peer, ip, &error)) {
             m_devicesPage->setStatus(QStringLiteral("无法准备串流：%1").arg(error));
@@ -541,20 +543,20 @@ void MainWindow::connectResolved(const QString &ip, const QString &uniqueId)
 {
     if (!uniqueId.isEmpty()) {
         const PeerDevice *peer = m_identity->peerByUniqueId(uniqueId);
-        if (!peer) {
+        if (!peer || peer->hostCert.isEmpty() || peer->hostUniqueId.isEmpty()) {
             if (m_identity->token().isEmpty()) {
                 m_devicesPage->setStatus(QStringLiteral("请先登录账号"));
                 return;
             }
             // 内网 serverinfo 通常比公网公钥同步先返回；等本次同步结束再判断一次，
-            // 否则刚登录/刚新增设备时第一次点击必然失败
+            // 否则刚登录/刚新增设备/对端刚开启被控时第一次点击必然失败
             m_awaitingPeer = true;
             m_devicesPage->setStatus(QStringLiteral("正在同步对端公钥…"));
             connect(m_identity, &DeviceIdentity::syncFinished, this,
                     [this, ip, uniqueId](bool ok, const QString &error) {
                 m_awaitingPeer = false;
                 const PeerDevice *found = m_identity->peerByUniqueId(uniqueId);
-                if (!found) {
+                if (!found || found->hostCert.isEmpty() || found->hostUniqueId.isEmpty()) {
                     m_devicesPage->setStatus(
                         ok ? QStringLiteral("对端尚未开启被控")
                            : QStringLiteral("公钥同步失败：%1").arg(error));
