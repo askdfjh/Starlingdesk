@@ -475,7 +475,7 @@ void MainWindow::connectTo(const QString &ip)
         resolution = QStringLiteral("--1080");
         bitrate = QStringLiteral("8000");
     } else if (preset == QStringLiteral("4k")) {
-        resolution = QStringLiteral("--4k");
+        resolution = QStringLiteral("--4K");
         bitrate = QStringLiteral("40000");
     }
     const bool fullscreen = ui.value(QStringLiteral("stream/fullscreen"), true).toBool();
