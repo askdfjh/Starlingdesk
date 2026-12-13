@@ -12,6 +12,8 @@ add_executable(starlingdesk WIN32
     main.cpp
     MainWindow.cpp
     MainWindow.h
+    ThemeManager.cpp
+    ThemeManager.h
     Tailnet.cpp
     Tailnet.h
     Pairing.cpp
@@ -29,6 +31,8 @@ if(RD_LOGIN_SERVER)
 endif()
 
 if(WIN32)
+    # 原生标题栏深浅色（DwmSetWindowAttribute）
+    target_link_libraries(starlingdesk PRIVATE dwmapi)
     # 图标与清单随 exe 走，资源管理器里显示正常图标
     set(RD_RC "${CMAKE_SOURCE_DIR}/packaging/windows/app.rc")
     target_sources(starlingdesk PRIVATE ${RD_RC})

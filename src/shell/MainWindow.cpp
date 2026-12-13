@@ -3,6 +3,7 @@
 #include "Pairing.h"
 #include "SunshineHost.h"
 #include "Tailnet.h"
+#include "ThemeManager.h"
 
 #include <QAction>
 #include <QApplication>
@@ -79,8 +80,8 @@ MainWindow::MainWindow(QWidget *parent)
         // 已入网但本机没有配对口令（例如旧版升级）时，用这个入口刷新一次
         m_manualLogin = true;
         m_loginBack->setVisible(true);
-        m_loginHint->setStyleSheet(QStringLiteral("color: #8b93a1;"));
         m_loginHint->setText(QStringLiteral("输入当前账号密码，刷新本机配对口令"));
+        ThemeManager::setTone(m_loginHint, "muted");
         showLoginPage();
     });
     headRow->addWidget(relogin);
@@ -205,7 +206,7 @@ MainWindow::MainWindow(QWidget *parent)
             m_loginBack->setVisible(false);
             refresh();
         } else if (!error.isEmpty()) {
-            m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
+            ThemeManager::setTone(m_loginHint, "error");
             m_loginHint->setText(error);
         }
     });
@@ -260,14 +261,14 @@ void MainWindow::onLoginClicked()
     const QString user = m_userEdit->text().trimmed();
     const QString pass = m_passEdit->text();
     if (user.isEmpty() || pass.isEmpty()) {
-        m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
+        ThemeManager::setTone(m_loginHint, "error");
         m_loginHint->setText(QStringLiteral("请输入账号和密码"));
         return;
     }
     m_loginBtn->setEnabled(false);
     m_loginBtn->setText(QStringLiteral("接入中…"));
     m_registerBtn->setEnabled(false);
-    m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
+    ThemeManager::setTone(m_loginHint, "muted");
     m_loginHint->setText(QStringLiteral("正在接入…"));
     m_net->login(user, pass);
 }
@@ -277,14 +278,14 @@ void MainWindow::onRegisterClicked()
     const QString user = m_userEdit->text().trimmed();
     const QString pass = m_passEdit->text();
     if (user.isEmpty() || pass.isEmpty()) {
-        m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
+        ThemeManager::setTone(m_loginHint, "error");
         m_loginHint->setText(QStringLiteral("请输入账号和密码"));
         return;
     }
     m_loginBtn->setEnabled(false);
     m_registerBtn->setEnabled(false);
     m_registerBtn->setText(QStringLiteral("注册中…"));
-    m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
+    ThemeManager::setTone(m_loginHint, "muted");
     m_loginHint->setText(QStringLiteral("正在创建账号…"));
     m_net->registerAndLogin(user, pass);
 }
@@ -353,18 +354,18 @@ void MainWindow::addCard(const QString &hostName, const QString &os, const QStri
     lay->addLayout(top);
 
     QString text;
-    const char *color = "#6B7280";
+    const char *tone = "offline";
     if (!online) {
         text = QStringLiteral("%1    离线").arg(ip);
     } else if (direct) {
         text = QStringLiteral("%1    在线 · 直连 %2").arg(ip, endpoint);
-        color = "#34D399";
+        tone = "online";
     } else {
         text = QStringLiteral("%1    在线 · 中继 %2").arg(ip, endpoint);
-        color = "#F59E0B";
+        tone = "relay";
     }
     auto *addr = makeLabel(text, QStringLiteral("dim"));
-    addr->setStyleSheet(QStringLiteral("color: %1;").arg(QString::fromLatin1(color)));
+    ThemeManager::setTone(addr, tone);
     lay->addWidget(addr);
 
     m_list->insertWidget(m_list->count() - 1, card);
@@ -382,11 +383,11 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_lastSignature.clear();
         const QString err = st.error.isEmpty() ? QStringLiteral("网络层未就绪") : st.error;
         m_account->setText(QStringLiteral("● %1").arg(err));
-        m_account->setStyleSheet(QStringLiteral("color: #F87171;"));
+        ThemeManager::setTone(m_account, "error");
         m_local->clear();
         // 首次启动就失败时还停在登录页，错误要显示在这里，不能藏进隐藏的设备页
         if (m_pages->currentIndex() == kLoginPage && m_loginBtn->isEnabled()) {
-            m_loginHint->setStyleSheet(QStringLiteral("color: #F87171;"));
+            ThemeManager::setTone(m_loginHint, "error");
             m_loginHint->setText(err);
         }
         return;
@@ -402,7 +403,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         clearDevices();
         m_lastSignature.clear();
         showLoginPage();
-        m_loginHint->setStyleSheet(QStringLiteral("color: %1;").arg(QStringLiteral("#8b93a1")));
+        ThemeManager::setTone(m_loginHint, "muted");
         if (m_loginBtn->isEnabled() && m_loginHint->text().isEmpty())
             m_loginHint->setText(QStringLiteral("首次使用请点「注册新账号」"));
         return;
@@ -425,8 +426,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 
         m_account->setText(running ? QStringLiteral("● 已接入 %1").arg(st.login)
                                    : QStringLiteral("● 正在接入…"));
-        m_account->setStyleSheet(running ? QStringLiteral("color: #34D399;")
-                                         : QStringLiteral("color: #F59E0B;"));
+        ThemeManager::setTone(m_account, running ? "online" : "relay");
         m_local->setText(QStringLiteral("本机 %1 · %2").arg(st.selfHost, st.selfIp));
 
         for (const Device &d : st.devices)
