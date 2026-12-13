@@ -8,7 +8,7 @@ DIST="$ROOT/dist"
 SRCBIN="$DIST/bin"
 PKG="$DIST/pkg"
 APP="$PKG/opt/starlingdesk"
-VER="1.0.1"
+VER="1.0.2"
 ARCH="amd64"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
