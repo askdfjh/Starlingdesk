@@ -1,5 +1,6 @@
 #include "Pages.h"
 
+#include "Icons.h"
 #include "ThemeManager.h"
 #include "ToggleSwitch.h"
 
@@ -81,12 +82,17 @@ DevicesPage::DevicesPage(QWidget *parent)
     segLay->addWidget(m_winBtn);
     segLay->addWidget(m_fullBtn);
 
-    auto *refreshBtn = new QPushButton(QStringLiteral("刷新"));
-    connect(refreshBtn, &QPushButton::clicked, this, &DevicesPage::refreshRequested);
+    m_refreshBtn = new QPushButton;
+    m_refreshBtn->setToolTip(QStringLiteral("刷新 (⌘R / Ctrl+R)"));
+    m_refreshBtn->setFixedSize(30, 30);
+    m_refreshBtn->setIconSize(QSize(15, 15));
+    connect(m_refreshBtn, &QPushButton::clicked, this, &DevicesPage::refreshRequested);
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &DevicesPage::updateIcons);
+    updateIcons();
 
     top->addWidget(m_preset);
     top->addWidget(segWrap);
-    top->addWidget(refreshBtn);
+    top->addWidget(m_refreshBtn);
     root->addLayout(top);
 
     // 读取画质与窗口偏好
@@ -131,6 +137,14 @@ void DevicesPage::setDisplayMode(bool fullscreen)
     setProp(m_fullBtn, "active", fullscreen);
     QSettings ui;
     ui.setValue(QStringLiteral("stream/fullscreen"), fullscreen);
+}
+
+void DevicesPage::updateIcons()
+{
+    const bool dark = ThemeManager::instance().isDark();
+    const QColor c = dark ? QColor(QStringLiteral("#e6e8eb"))
+                          : QColor(QStringLiteral("#14161a"));
+    m_refreshBtn->setIcon(Icons::refresh(c));
 }
 
 QString DevicesPage::currentPreset() const

@@ -10,6 +10,7 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 # WIN32：GUI 子系统（-mwindows），双击运行不弹控制台黑框
 add_executable(starlingdesk WIN32
     main.cpp
+    Icons.h
     MainWindow.cpp
     MainWindow.h
     Pages.cpp

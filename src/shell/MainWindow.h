@@ -35,6 +35,8 @@ private slots:
 
 private:
     void setupTray();
+    void setupShortcuts();
+    void updateNavIcons();
     void switchPage(int index);
     void syncHostUi(bool on, bool enabled = true);
     void onTailnetRefreshed(const TailnetState &st);

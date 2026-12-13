@@ -85,6 +85,8 @@ int main(int argc, char *argv[])
     qInstallMessageHandler(logToFile);
     qInfo().noquote() << "启动 Starlingdesk" << QSysInfo::prettyProductName();
 
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+        Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication app(argc, argv);
     // 有托盘时关窗口只收进托盘，被控端继续跑
     if (QSystemTrayIcon::isSystemTrayAvailable())

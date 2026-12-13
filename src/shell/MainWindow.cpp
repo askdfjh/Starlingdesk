@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "Icons.h"
 #include "Pages.h"
 #include "Pairing.h"
 #include "SunshineHost.h"
@@ -20,6 +21,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
+#include <QShortcut>
 #include <QSharedPointer>
 #include <QStackedWidget>
 #include <QStringList>
@@ -187,6 +189,11 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     setupTray();
+    setupShortcuts();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {
+        updateNavIcons();
+    });
+    updateNavIcons();
     switchPage(kAuthIdx);
 
     QTimer::singleShot(0, this, &MainWindow::refresh);
@@ -203,6 +210,66 @@ void MainWindow::switchPage(int index)
     setActiveProp(m_navDevices, index == kDevicesIdx);
     setActiveProp(m_navHost, index == kHostIdx);
     setActiveProp(m_navSettings, index == kSettingsIdx);
+    updateNavIcons();
+}
+
+void MainWindow::updateNavIcons()
+{
+    const bool dark = ThemeManager::instance().isDark();
+    const QColor accent = dark ? QColor(QStringLiteral("#7aa3ff"))
+                               : QColor(QStringLiteral("#2563eb"));
+    const QColor muted = dark ? QColor(QStringLiteral("#8b93a1"))
+                              : QColor(QStringLiteral("#666e7d"));
+
+    const int idx = m_pages->currentIndex();
+    m_navDevices->setIcon(Icons::navDevices(idx == kDevicesIdx ? accent : muted));
+    m_navHost->setIcon(Icons::navHost(idx == kHostIdx ? accent : muted));
+    m_navSettings->setIcon(Icons::navSettings(idx == kSettingsIdx ? accent : muted));
+    for (auto *b : {m_navDevices, m_navHost, m_navSettings})
+        b->setIconSize(QSize(15, 15));
+}
+
+void MainWindow::setupShortcuts()
+{
+    const QKeySequence refreshKey(QKeySequence::Refresh);
+    connect(new QShortcut(refreshKey, this), &QShortcut::activated,
+            this, &MainWindow::refresh);
+    const QKeySequence ctrlR(Qt::CTRL | Qt::Key_R);
+    if (refreshKey != ctrlR) {
+        connect(new QShortcut(ctrlR, this), &QShortcut::activated,
+                this, &MainWindow::refresh);
+    }
+
+    const QKeySequence prefsKey(QKeySequence::Preferences);
+    if (!prefsKey.isEmpty()) {
+        connect(new QShortcut(prefsKey, this), &QShortcut::activated, this, [this] {
+            if (m_pages->currentIndex() != kAuthIdx)
+                switchPage(kSettingsIdx);
+        });
+    }
+
+    connect(new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_1), this), &QShortcut::activated,
+            this, [this] { if (m_pages->currentIndex() != kAuthIdx) switchPage(kDevicesIdx); });
+    connect(new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_2), this), &QShortcut::activated,
+            this, [this] { if (m_pages->currentIndex() != kAuthIdx) switchPage(kHostIdx); });
+    connect(new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_3), this), &QShortcut::activated,
+            this, [this] { if (m_pages->currentIndex() != kAuthIdx) switchPage(kSettingsIdx); });
+
+    const QKeySequence closeKey(QKeySequence::Close);
+    if (!closeKey.isEmpty()) {
+        connect(new QShortcut(closeKey, this), &QShortcut::activated,
+                this, &QWidget::close);
+    }
+
+    const QKeySequence quitKey(QKeySequence::Quit);
+    if (!quitKey.isEmpty()) {
+        connect(new QShortcut(quitKey, this), &QShortcut::activated, this, [this] {
+            m_quitting = true;
+            if (m_tray)
+                m_tray->hide();
+            qApp->quit();
+        });
+    }
 }
 
 void MainWindow::syncHostUi(bool on, bool enabled)
@@ -366,7 +433,9 @@ void MainWindow::setupTray()
         return;
 
     QIcon icon;
-#ifdef Q_OS_WIN
+#ifdef Q_OS_MACOS
+    icon = Icons::trayTemplate();
+#elif defined(Q_OS_WIN)
     icon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.ico"));
 #else
     icon = QIcon::fromTheme(QStringLiteral("starlingdesk"));
@@ -384,6 +453,15 @@ void MainWindow::setupTray()
         showNormal();
         raise();
         activateWindow();
+        ThemeManager::instance().applyToWindow(this);
+    });
+    QAction *settingsAct = menu->addAction(QStringLiteral("设置"));
+    connect(settingsAct, &QAction::triggered, this, [this] {
+        showNormal();
+        raise();
+        activateWindow();
+        switchPage(kSettingsIdx);
+        ThemeManager::instance().applyToWindow(this);
     });
     m_trayAllow = menu->addAction(QStringLiteral("允许被控"));
     m_trayAllow->setCheckable(true);
@@ -392,6 +470,7 @@ void MainWindow::setupTray()
     QAction *quitAct = menu->addAction(QStringLiteral("退出 Starlingdesk"));
     connect(quitAct, &QAction::triggered, this, [this] {
         m_quitting = true;
+        m_tray->hide();
         qApp->quit();
     });
     m_tray->setContextMenu(menu);
@@ -401,6 +480,7 @@ void MainWindow::setupTray()
             showNormal();
             raise();
             activateWindow();
+            ThemeManager::instance().applyToWindow(this);
         }
     });
     m_tray->show();
@@ -410,6 +490,13 @@ void MainWindow::closeEvent(QCloseEvent *e)
 {
     if (!m_quitting && m_settingsPage->minimizeToTray() && m_tray && m_tray->isVisible()) {
         hide();
+        QSettings ui;
+        if (!ui.value(QStringLiteral("ui/trayHintShown"), false).toBool()) {
+            ui.setValue(QStringLiteral("ui/trayHintShown"), true);
+            m_tray->showMessage(QStringLiteral("Starlingdesk"),
+                                QStringLiteral("已最小化到托盘，被控服务保持在线"),
+                                QSystemTrayIcon::Information, 2500);
+        }
         e->ignore();
         return;
     }

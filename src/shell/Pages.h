@@ -32,10 +32,12 @@ signals:
 private:
     void setDisplayMode(bool fullscreen);
     void addCard(const Device &d);
+    void updateIcons();
 
     QComboBox *m_preset = nullptr;
     QPushButton *m_winBtn = nullptr;
     QPushButton *m_fullBtn = nullptr;
+    QPushButton *m_refreshBtn = nullptr;
     QVBoxLayout *m_list = nullptr;
     QLabel *m_status = nullptr;
     bool m_fullscreen = true;
