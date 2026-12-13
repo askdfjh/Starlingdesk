@@ -1,4 +1,4 @@
-; Starlingdesk Windows 安装器（Inno Setup 6.3+）
+﻿; Starlingdesk Windows 安装器（Inno Setup 6.3+）
 ; 交互式向导：欢迎页 → 目录选择 → 进度 → 完成，用户全程可见。
 ; 产物：dist\win\Starlingdesk-Setup.exe
 ; 构建：先运行 build-win.sh 组装 dist\win\Starlingdesk\ 载荷，再执行
@@ -24,7 +24,8 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 ; 用户可在向导里自行修改安装目录（不再锁死）
-ArchitecturesInstallIn64BitMode=x64compatible
+; 本机 Inno 为 6.0.2，只认 x64（x64compatible 需 6.3+）
+ArchitecturesInstallIn64BitMode=x64
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -35,8 +36,12 @@ UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\starlingdesk.ico
 
 [Languages]
-; 中文界面；若 ISCC 报找不到该文件，改成 Default.isl
+; 自带语言包不含中文时退回英文，避免构建机差异导致编译失败
+#if FileExists(CompilerPath + "Languages\ChineseSimplified.isl")
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#else
+Name: "english"; MessagesFile: "compiler:Default.isl"
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; \

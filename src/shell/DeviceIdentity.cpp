@@ -25,6 +25,18 @@ QString newUuid()
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
 
+// 静态解析设备列表时也要知道本机 ID，避免把调用方自己当成对端
+QString readSelfDeviceId()
+{
+    const QString path =
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation))
+            .filePath(QStringLiteral("identity/device_id"));
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    return QString::fromLatin1(f.readAll()).trimmed();
+}
+
 } // namespace
 
 DeviceIdentity::DeviceIdentity(QObject *parent)
@@ -390,6 +402,7 @@ QVector<PeerDevice> DeviceIdentity::parseDevices(const QJsonObject &root)
 {
     QVector<PeerDevice> out;
     const QJsonArray list = root.value(QStringLiteral("devices")).toArray();
+    const QString selfId = readSelfDeviceId();
     out.reserve(list.size());
     for (const QJsonValue &value : list) {
         const QJsonObject obj = value.toObject();
@@ -399,7 +412,8 @@ QVector<PeerDevice> DeviceIdentity::parseDevices(const QJsonObject &root)
         peer.clientCert = obj.value(QStringLiteral("client_cert")).toString();
         peer.hostCert = obj.value(QStringLiteral("host_cert")).toString();
         peer.hostUniqueId = obj.value(QStringLiteral("host_uniqueid")).toString();
-        if (!peer.deviceId.isEmpty())
+        // 同账号接口会把调用方自己也返回；自己既不能连自己，也不该进 Sunshine 信任名单
+        if (!peer.deviceId.isEmpty() && peer.deviceId != selfId)
             out.append(peer);
     }
     return out;
