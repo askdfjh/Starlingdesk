@@ -243,7 +243,6 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 页面事件
     connect(m_devicesPage, &DevicesPage::refreshRequested, this, &MainWindow::refresh);
-    connect(m_devicesPage, &DevicesPage::pairRequested, this, &MainWindow::pairWith);
     connect(m_devicesPage, &DevicesPage::connectRequested, this, &MainWindow::connectTo);
     connect(m_devicesPage, &DevicesPage::openPermissionsRequested, this, [this] {
         switchPage(kHostIdx);
@@ -501,6 +500,9 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 
 void MainWindow::connectTo(const QString &ip)
 {
+    // 上一台设备还在自动配对时忽略新的连接，避免配对完成后串到另一台
+    if (!m_pendingConnect.isEmpty())
+        return;
     // 配对是 Moonlight 与 Sunshine 的本地证书交换，用账号下发的 pairkey 自动完成，
     // 不需要用户手动操作；配对成功一次后会持久化，后续启动直接串流。
     if (!m_pairing->isPaired(ip)) {
@@ -576,15 +578,11 @@ void MainWindow::launchStream(const QString &ip, bool retried)
             m_devicesPage->setStatus(QStringLiteral("串流失败：%1")
                                          .arg(last.isEmpty() ? QStringLiteral("见日志") : last));
         } else {
+            m_pairing->markPaired(ip, true);
             m_devicesPage->setStatus(QString());
         }
     });
     proc->start();
-}
-
-void MainWindow::pairWith(const QString &ip)
-{
-    m_pairing->start(ip);
 }
 
 void MainWindow::onAllowToggled(bool on)

@@ -45,7 +45,6 @@ private:
     void onTailnetRefreshed(const TailnetState &st);
     void connectTo(const QString &ip);
     void launchStream(const QString &ip, bool retried = false);
-    void pairWith(const QString &ip);
 
     QFrame *m_sidebar = nullptr;
     NavButton *m_navDevices = nullptr;

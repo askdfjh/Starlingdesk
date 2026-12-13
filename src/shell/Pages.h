@@ -28,7 +28,6 @@ public:
 
 signals:
     void refreshRequested();
-    void pairRequested(const QString &ip);
     void connectRequested(const QString &ip);
     void openPermissionsRequested();
 
