@@ -29,7 +29,7 @@
 
 打包建议在目标最低 glibc 版本的系统上执行：deb 里随包的 `libstdc++` 会引用构建机的 GLIBC 符号，例如要支持 Ubuntu 22.04，就在 22.04 或更老的基线上打包。
 
-私有部署：`private/server-url.txt`（不入库）会在构建时注入默认账号服务地址；运行时可用环境变量 `RD_LOGIN_SERVER` 覆盖。公共仓库构建出的包默认是占位地址。
+私有部署：`private/server-url.txt`（不入库）会在构建时注入默认账号服务地址；运行时可用环境变量 `RD_LOGIN_SERVER`（控制面）和 `RD_AUTHD`（账号服务入口）覆盖，默认都取注入的地址。公共仓库构建出的包默认是占位地址。
 
 ## 构建（Windows）
 
@@ -64,6 +64,8 @@ src/shell/             Qt 图形壳（本仓库自有代码）
 third_party/           tailscale / sunshine / moonlight-qt 上游源码与本地补丁
 packaging/linux/       .deb 打包
 packaging/windows/     Windows 交叉构建、原生构建与 Inno Setup 安装器
+packaging/macos/       macOS 应用打包
+packaging/icons/       应用图标源文件
 docs/                  自建服务端部署文档
 build.sh               本机构建入口
 third_party/PATCHES.md 上游修改清单，同步上游时必须重放
