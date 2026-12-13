@@ -169,7 +169,8 @@ end;
 // 等服务真停下来（sc query 出现 STOPPED 或消失），最多 10 秒
 procedure WaitForServiceStop(const AName: string);
 var
-  TmpFile, Buf, Cmd: string;
+  TmpFile, Cmd: string;
+  Buf: AnsiString;
   R, I: Integer;
 begin
   TmpFile := ExpandConstant('{tmp}\rd-svc.txt');
@@ -179,7 +180,7 @@ begin
     Exec(ExpandConstant('{cmd}'), Cmd, '', SW_HIDE, ewWaitUntilTerminated, R);
     // 服务不存在（sc query 报 1060）也算停了
     if LoadStringFromFile(TmpFile, Buf) and
-       ((Pos('STOPPED', Buf) > 0) or (Pos('1060', Buf) > 0)) then
+       ((Pos('STOPPED', String(Buf)) > 0) or (Pos('1060', String(Buf)) > 0)) then
       Break;
     Sleep(1000);
   end;
