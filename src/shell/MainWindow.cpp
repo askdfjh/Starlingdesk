@@ -288,9 +288,9 @@ MainWindow::MainWindow(QWidget *parent)
             return;
         const QString ip = m_pendingConnect;
         m_pendingConnect.clear();
-        if (ok)
-            m_pairing->markPaired(ip, true);
-        // 已经配对过的机器再跑一次 pair 可能失败，仍尝试串流；是否真的未配对由 Moonlight 判断
+        if (!ok)
+            return;
+        m_pairing->markPaired(ip, true);
         launchStream(ip, true);
     });
 

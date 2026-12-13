@@ -98,9 +98,16 @@ void Pairing::start(const QString &ip)
     connect(m_moonlight, &QProcess::finished, this, [this](int code) {
         if (m_done)
             return;
+        const QString out = QString::fromUtf8(m_moonlight->readAll()).trimmed();
+        if (out.contains(QStringLiteral("already paired"), Qt::CaseInsensitive)) {
+            done(true, QStringLiteral("已配对 %1").arg(m_ip));
+            return;
+        }
         if (m_pinSubmitted && code == 0) {
             done(true, QStringLiteral("已配对 %1").arg(m_ip));
         } else {
+            if (!out.isEmpty())
+                qWarning().noquote() << "moonlight pair 输出:" << out;
             done(false, code == 0 ? QStringLiteral("配对未完成")
                                   : QStringLiteral("对端未响应配对请求"));
         }
@@ -154,8 +161,10 @@ void Pairing::pollPending()
         QJsonObject item;
         for (const QJsonValue &value : pairings) {
             const QJsonObject pending = value.toObject();
-            if (ownIp.isEmpty()
-                || pending.value(QStringLiteral("address")).toString() == ownIp)
+            QString addr = pending.value(QStringLiteral("address")).toString();
+            if (addr.startsWith(QStringLiteral("::ffff:"), Qt::CaseInsensitive))
+                addr = addr.mid(7);
+            if (ownIp.isEmpty() || addr.isEmpty() || addr == ownIp)
                 item = pending;
         }
         // 有本机地址但没匹配到：不要提交 PIN，避免发给其他设备
