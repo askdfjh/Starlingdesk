@@ -453,6 +453,8 @@ void MainWindow::setupTray()
     icon = QIcon::fromTheme(QStringLiteral("starlingdesk"));
 #endif
     if (icon.isNull())
+        icon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.png"));
+    if (icon.isNull())
         icon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.ico"));
     if (icon.isNull())
         icon = qApp->windowIcon();

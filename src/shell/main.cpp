@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QIcon>
 #include <QMutex>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -94,6 +95,8 @@ int main(int argc, char *argv[])
     app.setApplicationName(QStringLiteral("Starlingdesk"));
 #ifndef Q_OS_MACOS
     QIcon appIcon = QIcon::fromTheme(QStringLiteral("starlingdesk"));
+    if (appIcon.isNull())
+        appIcon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.png"));
     if (appIcon.isNull())
         appIcon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.ico"));
     if (!appIcon.isNull())

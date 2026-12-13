@@ -13,6 +13,12 @@ ARCH="amd64"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 
+CONVERT="$(command -v convert || command -v magick || true)"
+if [ -z "$CONVERT" ]; then
+    echo "需要 ImageMagick（convert 或 magick）来生成多尺寸图标" >&2
+    exit 1
+fi
+
 for f in starlingdesk tailscale tailscaled sunshine moonlight; do
     [ -x "$SRCBIN/$f" ] || { echo "缺少 dist/bin/$f，先跑 ./build.sh all"; exit 1; }
 done
@@ -91,9 +97,12 @@ ICON="$ROOT/packaging/icons/starlingdesk.png"
 if [ -f "$ICON" ]; then
     for s in 16 32 48 64 128 256 512; do
         mkdir -p "$PKG/usr/share/icons/hicolor/${s}x${s}/apps"
-        convert "$ICON" -filter Lanczos -resize ${s}x${s} \
+        "$CONVERT" "$ICON" -filter Lanczos -resize ${s}x${s} \
             "$PKG/usr/share/icons/hicolor/${s}x${s}/apps/starlingdesk.png"
     done
+    # 精简桌面/直接运行 dist/bin 时的窗口与托盘图标兜底
+    cp -f "$PKG/usr/share/icons/hicolor/256x256/apps/starlingdesk.png" \
+        "$APP/bin/starlingdesk.png"
 fi
 
 cat > "$PKG/usr/share/applications/starlingdesk.desktop" <<'DESK'
@@ -239,6 +248,9 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl enable --now starlingdesk-routes.timer || true
     systemctl start starlingdesk-routes.service || true
 fi
+# 覆盖升级后立即刷新图标/桌面项缓存，避免启动器继续显示旧图标
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications 2>/dev/null || true
 exit 0
 POST
 
