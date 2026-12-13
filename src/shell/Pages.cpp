@@ -1,6 +1,7 @@
 #include "Pages.h"
 
 #include "Icons.h"
+#include "PlatformPermissions.h"
 #include "ThemeManager.h"
 #include "ToggleSwitch.h"
 
@@ -95,6 +96,23 @@ DevicesPage::DevicesPage(QWidget *parent)
     top->addWidget(m_refreshBtn);
     root->addLayout(top);
 
+    // macOS 权限提示条（仅在缺屏幕录制/辅助功能权限时显示）
+    m_permStrip = new QFrame;
+    m_permStrip->setObjectName(QStringLiteral("permStrip"));
+    auto *pLay = new QHBoxLayout(m_permStrip);
+    pLay->setContentsMargins(12, 8, 12, 8);
+    auto *pTxt = new QLabel(QStringLiteral("macOS 缺少被控权限"));
+    ThemeManager::setTone(pTxt, "relay");
+    auto *pBtn = new QPushButton(QStringLiteral("去授权 →"));
+    pBtn->setObjectName(QStringLiteral("permLink"));
+    pBtn->setCursor(Qt::PointingHandCursor);
+    connect(pBtn, &QPushButton::clicked, this, &DevicesPage::openPermissionsRequested);
+    pLay->addWidget(pTxt);
+    pLay->addStretch(1);
+    pLay->addWidget(pBtn);
+    m_permStrip->setVisible(false);
+    root->addWidget(m_permStrip);
+
     // 读取画质与窗口偏好
     {
         QSettings ui;
@@ -161,6 +179,11 @@ void DevicesPage::setStatus(const QString &text)
 {
     m_status->setText(text);
     m_status->setVisible(!text.isEmpty());
+}
+
+void DevicesPage::setMissingPermissions(bool missing)
+{
+    m_permStrip->setVisible(missing);
 }
 
 void DevicesPage::clearDevices()
@@ -308,6 +331,41 @@ HostPage::HostPage(QWidget *parent)
     stats->addWidget(makeStat(QStringLiteral("编码器"), encLbl, true), 1);
     encLbl->setText(platformEncoderLabel());
     root->addLayout(stats);
+
+    // macOS 权限卡片（Linux/Windows 不显示）
+    m_permCard = new QFrame;
+    m_permCard->setObjectName(QStringLiteral("card"));
+    auto *pcLay = new QVBoxLayout(m_permCard);
+    pcLay->setContentsMargins(14, 10, 14, 10);
+    pcLay->setSpacing(6);
+    auto *pcTitle = new QLabel(QStringLiteral("macOS 权限"));
+    pcTitle->setObjectName(QStringLiteral("tag"));
+    pcLay->addWidget(pcTitle);
+
+    auto addPerm = [&](const QString &name, QLabel *&state, QPushButton *&btn,
+                       void (*open)()) {
+        auto *row = new QHBoxLayout;
+        row->setSpacing(8);
+        row->addWidget(new QLabel(name));
+        row->addStretch(1);
+        state = new QLabel(QStringLiteral("—"));
+        state->setObjectName(QStringLiteral("dim"));
+        row->addWidget(state);
+        btn = new QPushButton(QStringLiteral("授权"));
+        btn->setObjectName(QStringLiteral("primary"));
+        connect(btn, &QPushButton::clicked, this, open);
+        row->addWidget(btn);
+        pcLay->addLayout(row);
+    };
+    addPerm(QStringLiteral("屏幕录制"), m_screenState, m_screenBtn,
+            &PlatformPermissions::requestScreenRecording);
+    addPerm(QStringLiteral("辅助功能"), m_accessState, m_accessBtn,
+            &PlatformPermissions::openAccessibilitySettings);
+    addPerm(QStringLiteral("网络扩展 (VPN)"), m_netState, m_netBtn,
+            &PlatformPermissions::openNetworkSettings);
+    m_permCard->setVisible(false);
+    root->addWidget(m_permCard);
+
     root->addStretch(1);
 }
 
@@ -328,6 +386,26 @@ void HostPage::setSwitchEnabled(bool enabled)
 void HostPage::setSelfIp(const QString &ip)
 {
     m_selfIp->setText(ip.isEmpty() ? QStringLiteral("—") : ip);
+}
+
+void HostPage::refreshPermissions(bool networkReady)
+{
+    if (!PlatformPermissions::needsSystemPermissionCheck()) {
+        m_permCard->setVisible(false);
+        return;
+    }
+
+    const auto st = PlatformPermissions::query();
+    auto apply = [](QLabel *state, QPushButton *btn, bool ok) {
+        state->setText(ok ? QStringLiteral("已授权") : QStringLiteral("未授权"));
+        ThemeManager::setTone(state, ok ? "online" : "relay");
+        btn->setText(ok ? QStringLiteral("已授权") : QStringLiteral("授权"));
+        btn->setEnabled(!ok);
+    };
+    apply(m_screenState, m_screenBtn, st.screenRecording);
+    apply(m_accessState, m_accessBtn, st.accessibility);
+    apply(m_netState, m_netBtn, networkReady);
+    m_permCard->setVisible(true);
 }
 
 // ==================== SettingsPage ====================

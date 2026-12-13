@@ -6,6 +6,7 @@
 #include <QWidget>
 
 class QComboBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -21,6 +22,7 @@ public:
     void setDevices(const QList<Device> &devices);
     void clearDevices();
     void setStatus(const QString &text);
+    void setMissingPermissions(bool missing);
     QString currentPreset() const;
     bool isFullscreen() const;
 
@@ -28,6 +30,7 @@ signals:
     void refreshRequested();
     void pairRequested(const QString &ip);
     void connectRequested(const QString &ip);
+    void openPermissionsRequested();
 
 private:
     void setDisplayMode(bool fullscreen);
@@ -40,6 +43,7 @@ private:
     QPushButton *m_refreshBtn = nullptr;
     QVBoxLayout *m_list = nullptr;
     QLabel *m_status = nullptr;
+    QFrame *m_permStrip = nullptr;
     bool m_fullscreen = true;
 };
 
@@ -52,6 +56,7 @@ public:
     void setHostRunning(bool on);
     void setSwitchEnabled(bool enabled);
     void setSelfIp(const QString &ip);
+    void refreshPermissions(bool networkReady);
 
 signals:
     void allowToggled(bool on);
@@ -60,6 +65,13 @@ private:
     ToggleSwitch *m_switch = nullptr;
     QLabel *m_serviceState = nullptr;
     QLabel *m_selfIp = nullptr;
+    QFrame *m_permCard = nullptr;
+    QLabel *m_screenState = nullptr;
+    QLabel *m_accessState = nullptr;
+    QLabel *m_netState = nullptr;
+    QPushButton *m_screenBtn = nullptr;
+    QPushButton *m_accessBtn = nullptr;
+    QPushButton *m_netBtn = nullptr;
     bool m_syncing = false;
 };
 

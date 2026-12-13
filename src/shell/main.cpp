@@ -92,6 +92,13 @@ int main(int argc, char *argv[])
     if (QSystemTrayIcon::isSystemTrayAvailable())
         app.setQuitOnLastWindowClosed(false);
     app.setApplicationName(QStringLiteral("Starlingdesk"));
+#ifndef Q_OS_MACOS
+    QIcon appIcon = QIcon::fromTheme(QStringLiteral("starlingdesk"));
+    if (appIcon.isNull())
+        appIcon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.ico"));
+    if (!appIcon.isNull())
+        app.setWindowIcon(appIcon);
+#endif
     ThemeManager::instance().init();
     qInfo().noquote() << "程序目录" << QCoreApplication::applicationDirPath() << "平台插件"
                       << app.platformName() << "Qt" << qVersion();

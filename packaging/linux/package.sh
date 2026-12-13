@@ -87,10 +87,13 @@ rm -f "$TMPLIBS"
 
 # ---- 图标与桌面项 ----
 log "桌面图标"
-ICON="$ROOT/packaging/linux/starlingdesk.svg"
+ICON="$ROOT/packaging/icons/starlingdesk.png"
 if [ -f "$ICON" ]; then
-    convert -background none "$ICON" -resize 256x256 "$PKG/usr/share/icons/hicolor/256x256/apps/starlingdesk.png"
-    cp -a "$ICON" "$PKG/usr/share/icons/hicolor/starlingdesk.svg"
+    for s in 16 32 48 64 128 256 512; do
+        mkdir -p "$PKG/usr/share/icons/hicolor/${s}x${s}/apps"
+        convert "$ICON" -filter Lanczos -resize ${s}x${s} \
+            "$PKG/usr/share/icons/hicolor/${s}x${s}/apps/starlingdesk.png"
+    done
 fi
 
 cat > "$PKG/usr/share/applications/starlingdesk.desktop" <<'DESK'

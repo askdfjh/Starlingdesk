@@ -45,7 +45,7 @@ $ico = Join-Path $Root "packaging\windows\starlingdesk.ico"
 if (-not (Test-Path $ico)) {
     $installed = "C:\Program Files\Starlingdesk\starlingdesk.ico"
     if (Test-Path $installed) { Copy-Item $installed $ico }
-    else { throw "缺少 starlingdesk.ico，请先用 ImageMagick 从 packaging/linux/starlingdesk.svg 生成" }
+    else { throw "缺少 starlingdesk.ico，请先用 ImageMagick 从 packaging/icons/starlingdesk.png 生成" }
 }
 
 $env:Path = "$MingwDir\bin;$QtDir\bin;$env:Path"

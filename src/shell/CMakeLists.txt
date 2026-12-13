@@ -8,13 +8,15 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
 # WIN32：GUI 子系统（-mwindows），双击运行不弹控制台黑框
-add_executable(starlingdesk WIN32
+# MACOSX_BUNDLE：macOS 生成 .app，其余平台自动忽略
+add_executable(starlingdesk WIN32 MACOSX_BUNDLE
     main.cpp
     Icons.h
     MainWindow.cpp
     MainWindow.h
     Pages.cpp
     Pages.h
+    PlatformPermissions.h
     ThemeManager.cpp
     ThemeManager.h
     ToggleSwitch.h
@@ -42,5 +44,24 @@ if(WIN32)
     target_sources(starlingdesk PRIVATE ${RD_RC})
     set_source_files_properties(${RD_RC} PROPERTIES
         OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/packaging/windows/starlingdesk.ico")
+endif()
+
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(starlingdesk PRIVATE PlatformMac.mm)
+    target_link_libraries(starlingdesk PRIVATE
+        "-framework Cocoa"
+        "-framework ApplicationServices"
+        "-framework CoreGraphics"
+    )
+    set_target_properties(starlingdesk PROPERTIES
+        OUTPUT_NAME "Starlingdesk"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/packaging/macos/Info.plist.in"
+    )
+    set(RD_ICNS "${CMAKE_SOURCE_DIR}/packaging/macos/starlingdesk.icns")
+    if(EXISTS "${RD_ICNS}")
+        target_sources(starlingdesk PRIVATE "${RD_ICNS}")
+        set_source_files_properties("${RD_ICNS}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    endif()
 endif()
 

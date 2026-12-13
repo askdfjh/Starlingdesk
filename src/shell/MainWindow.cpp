@@ -3,6 +3,7 @@
 #include "Icons.h"
 #include "Pages.h"
 #include "Pairing.h"
+#include "PlatformPermissions.h"
 #include "SunshineHost.h"
 #include "Tailnet.h"
 #include "ThemeManager.h"
@@ -12,6 +13,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QEvent>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -134,6 +136,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_devicesPage, &DevicesPage::refreshRequested, this, &MainWindow::refresh);
     connect(m_devicesPage, &DevicesPage::pairRequested, this, &MainWindow::pairWith);
     connect(m_devicesPage, &DevicesPage::connectRequested, this, &MainWindow::connectTo);
+    connect(m_devicesPage, &DevicesPage::openPermissionsRequested, this, [this] {
+        switchPage(kHostIdx);
+    });
     connect(m_hostPage, &HostPage::allowToggled, this, &MainWindow::onAllowToggled);
     connect(m_sideHostSwitch, &QAbstractButton::toggled, this, &MainWindow::onAllowToggled);
 
@@ -293,6 +298,13 @@ void MainWindow::refresh()
 
 void MainWindow::onTailnetRefreshed(const TailnetState &st)
 {
+    m_lastNetOk = st.ok;
+    if (PlatformPermissions::needsSystemPermissionCheck()) {
+        const auto ps = PlatformPermissions::query();
+        m_devicesPage->setMissingPermissions(!ps.screenRecording || !ps.accessibility);
+        m_hostPage->refreshPermissions(st.ok);
+    }
+
     if (!st.ok) {
         m_devicesPage->clearDevices();
         m_lastSignature.clear();
@@ -443,6 +455,8 @@ void MainWindow::setupTray()
     if (icon.isNull())
         icon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.ico"));
     if (icon.isNull())
+        icon = qApp->windowIcon();
+    if (icon.isNull())
         icon = style()->standardIcon(QStyle::SP_ComputerIcon);
 
     m_tray = new QSystemTrayIcon(icon, this);
@@ -501,4 +515,14 @@ void MainWindow::closeEvent(QCloseEvent *e)
         return;
     }
     QWidget::closeEvent(e);
+}
+
+bool MainWindow::event(QEvent *e)
+{
+    if (e->type() == QEvent::WindowActivate && PlatformPermissions::needsSystemPermissionCheck()) {
+        const auto st = PlatformPermissions::query();
+        m_devicesPage->setMissingPermissions(!st.screenRecording || !st.accessibility);
+        m_hostPage->refreshPermissions(m_lastNetOk);
+    }
+    return QWidget::event(e);
 }

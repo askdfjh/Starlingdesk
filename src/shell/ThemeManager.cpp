@@ -390,6 +390,13 @@ QLabel#osBadge {
 QFrame#divider {
     background-color: @border@;
 }
+QPushButton#permLink {
+    background: transparent;
+    border: none;
+    color: @relay@;
+    font-weight: 600;
+    padding: 2px 4px;
+}
 )QSS");
 
     qss.replace("@canvas@", t.canvas)

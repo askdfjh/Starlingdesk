@@ -5,6 +5,7 @@
 
 class QAction;
 class QCloseEvent;
+class QEvent;
 class QFrame;
 class QLabel;
 class QPushButton;
@@ -28,6 +29,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *e) override;
+    bool event(QEvent *e) override;
 
 private slots:
     void refresh();
@@ -67,5 +69,6 @@ private:
     bool m_toggling = false;
     bool m_hostAuto = false;
     bool m_manualLogin = false;
+    bool m_lastNetOk = false;
     QString m_lastSignature;
 };

@@ -33,13 +33,9 @@ host_gcc_version() {
 }
 
 log "生成图标"
-ICON="$ROOT/packaging/linux/starlingdesk.svg"
-for s in 16 32 48 64 128 256; do
-    convert -background none "$ICON" -resize ${s}x${s} "/tmp/rd-$s.png" 2>/dev/null
-done
-convert "/tmp/rd-16.png" "/tmp/rd-32.png" "/tmp/rd-48.png" "/tmp/rd-64.png" \
-        "/tmp/rd-128.png" "/tmp/rd-256.png" "$ROOT/packaging/windows/starlingdesk.ico"
-rm -f /tmp/rd-*.png
+ICON="$ROOT/packaging/icons/starlingdesk.png"
+convert "$ICON" -define icon:auto-resize=256,128,64,48,32,24,16 \
+        "$ROOT/packaging/windows/starlingdesk.ico"
 
 if [ -n "$SHELL_EXE" ]; then
     log "使用外部壳: $SHELL_EXE（跳过交叉编译）"
