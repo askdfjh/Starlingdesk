@@ -188,3 +188,209 @@ https://sd.example.com:8443 {
 4. 密码错误连续 5 次后，同一 IP 的第 6 次登录返回 `429`。
 5. 两台设备使用同一账号登录后互相可见，且另一测试账号 `test2` 无法看到 `test1` 的设备。
 6. 点击「配对」与「连接」，确认可自动完成 PIN 提交并建立 Moonlight 串流。
+
+## 7. 无 VPS 方案：家里电脑 + Cloudflare Tunnel
+
+没有 VPS 也能用：把服务端跑在家里常开的电脑、旧笔记本、迷你主机或 NAS 上，用免费的 **Cloudflare Tunnel** 把控制面映射到公网 HTTPS，不需要公网 IP，也不用改路由器端口映射或折腾证书。
+
+> **效果边界**：登录、设备列表、自动配对与 VPS 版一致；串流流量不走 Cloudflare——P2P 打洞成功时端到端直连，打洞失败时回退到 Tailscale 公共 DERP，延迟和带宽取决于家庭宽带上行与 NAT 类型。**能否稳定串流，前提是 `tailscale status` 显示 `direct`。**
+
+### 7.1 两条路线
+
+| 路线 | 需要准备什么 | 重启后地址会变吗 | 适合谁 |
+| --- | --- | --- | --- |
+| **路线 A：临时体验**（Quick Tunnel） | 一台装了 Docker 的电脑 | **会变**（随机 `*.trycloudflare.com`） | 先花几分钟跑通 |
+| **路线 B：长期稳定**（固定 Tunnel） | 1 个托管在 Cloudflare 的域名 | **不会变** | 长期自用 / 分发 |
+
+### 7.2 容器拓扑
+
+```
+公网客户端 ──► Cloudflare Edge (HTTPS) ──► cloudflared 容器
+                                                │ Docker 内网 HTTP
+                                                ▼
+                                            caddy:80
+                                     ┌──────────┴──────────┐
+                                     ▼                     ▼
+                              /authd/*               其余路径 /*
+                            authd:8090             headscale:8080
+```
+
+**关键前提**：`caddy` 和 `authd` 都不写 `ports:`，宿主机不暴露任何端口，外部只能经 `cloudflared` 进入。下面的 XFF 重写依赖这个前提；如果直接把 Caddy 暴露到公网，`CF-Connecting-IP` 可被伪造，必须改回第 2.5 节的最右侧 XFF 逻辑。
+
+### 7.3 Caddyfile
+
+Cloudflare 会把真实客户端 IP 放在 `CF-Connecting-IP`。Caddy 在转发给 `authd` 时用它覆盖 `X-Forwarded-For`，这样 `authd` 现有的“取最右侧 XFF”逻辑拿到的就是真实客户端 IP，不需要改 `authd` 代码：
+
+```caddyfile
+:80 {
+    handle /authd/* {
+        reverse_proxy authd:8090 {
+            header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+        }
+    }
+    handle {
+        reverse_proxy headscale:8080
+    }
+}
+```
+
+TLS 由 Cloudflare 终结，容器内只跑 HTTP。
+
+### 7.4 docker-compose.yml
+
+```yaml
+services:
+  headscale:
+    image: headscale/headscale:stable
+    container_name: starling-headscale
+    restart: unless-stopped
+    command: serve
+    volumes:
+      - ./headscale:/etc/headscale
+      - ./data/headscale:/var/lib/headscale
+    # 不写 ports:
+
+  authd:
+    build: ./authd
+    container_name: starling-authd
+    restart: unless-stopped
+    env_file: ./.env
+    environment:
+      RD_LISTEN: "0.0.0.0:8090"
+      RD_DB: "/var/lib/authd/accounts.json"
+      RD_HEADSCALE_URL: "http://headscale:8080"
+    volumes:
+      - ./data/authd:/var/lib/authd
+    depends_on:
+      - headscale
+    # 不写 ports:
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: starling-caddy
+    restart: unless-stopped
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - headscale
+      - authd
+    # 不写 ports:
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: starling-tunnel
+    restart: unless-stopped
+    # 路线 B
+    command: tunnel --no-autoupdate --protocol http2 run --token ${CF_TUNNEL_TOKEN}
+    # 路线 A 改为：command: tunnel --no-autoupdate --protocol http2 --url http://caddy:80
+    depends_on:
+      - caddy
+```
+
+`.env` 至少包含以下内容，权限 `600`：
+
+```dotenv
+# 路线 B 才需要
+CF_TUNNEL_TOKEN=eyJhI...
+# headscale apikeys create 的输出；缺失时 authd 会直接退出
+RD_API_KEY=<headscale-api-key>
+RD_HEADSCALE_URL=http://headscale:8080
+# 必须等于 PUBLIC_URL，authd 用它给客户端下发 server
+RD_LOGIN_SERVER=https://sd.example.com
+```
+
+### 7.5 Headscale 最小配置
+
+`./headscale/config.yaml`：
+
+```yaml
+server_url: https://sd.example.com
+listen_addr: 0.0.0.0:8080
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+grpc_allow_insecure: false
+
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+
+derp:
+  # Cloudflare Tunnel 不转发 UDP 3478，关闭内嵌 DERP，改用公共 DERP
+  server:
+    enabled: false
+  urls:
+    - https://controlplane.tailscale.com/derpmap/default
+  paths: []
+  auto_update_enabled: true
+  update_frequency: 24h
+
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+
+dns:
+  magic_dns: true
+  base_domain: sd.internal
+  override_local_dns: false
+  nameservers:
+    global:
+      - 223.5.5.5
+  search_domains: []
+
+policy:
+  mode: file
+  path: /etc/headscale/policy.hujson
+
+log:
+  level: info
+  format: text
+```
+
+`./headscale/policy.hujson`：
+
+```json
+{
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["autogroup:member"],
+      "dst": ["autogroup:self:*"]
+    }
+  ]
+}
+```
+
+`policy.mode: file` 会在 Headscale 启动时直接加载策略，不需要再执行 `headscale policy set`；只有 `mode: database` 才用 CLI 写库。
+
+### 7.6 初始化顺序
+
+1. **路线 A**：先启动 `cloudflared` 和 `caddy`，从 `docker logs starling-tunnel` 里提取 `https://*.trycloudflare.com` 作为 `PUBLIC_URL`。**路线 B**：直接使用固定域名。
+2. 把 `PUBLIC_URL` 写入 `headscale/config.yaml` 的 `server_url`，以及 `.env` 的 `RD_LOGIN_SERVER`。
+3. 启动 `headscale`，执行：
+   ```bash
+   docker exec starling-headscale headscale apikeys create --expiration 90d
+   ```
+   把输出的 key 写入 `.env` 的 `RD_API_KEY`，再启动 `authd`。
+4. 等所有容器就绪后跑 7.7 的验收。
+
+### 7.7 验收清单
+
+1. `curl -sS https://sd.example.com/authd/v1/health` 返回 `{"status":"pass"}`。
+2. `/authd/v1/register` 与 `/authd/v1/login` 正常；再次登录返回同一个 `pairkey`。
+3. 密码错误连续 5 次后，同一公网 IP 的第 6 次登录返回 `429`；换另一个公网 IP 仍能正常登录，确认没有全站共用一个限流桶。
+4. 两个测试账号互相看不到对方设备；同账号两台设备可见。
+5. 配对与串流可用。
+6. 在任一节点执行 `tailscale status`，确认与对端是 `direct` 而不是 `relay`；显示 `relay` 说明走了公共 DERP，串流质量可能不可用。
+
+### 7.8 注意事项
+
+* **Quick Tunnel 地址会变**：重启后要同步更新 `server_url` 与 `RD_LOGIN_SERVER`，并重启 `headscale`、`authd`；路线 A 只适合体验。
+* **公共 DERP 只是兜底**：对称 NAT、CGNAT、公司网络下无法打洞时会走公共 DERP，带宽和延迟不适合稳定串流；家庭宽带上行太小也会成为瓶颈。
+* **Cloudflare Tunnel 长连接**：默认 `--protocol http2` 更稳；如果频繁断线，先确认 `cloudflared` 日志，再尝试去掉该参数走 QUIC。
+* **限流按公网 IP 计数**：家庭或公司通常共用一个出口 IP，所有设备共享 5 次失败额度，一人输错会锁住全家。自建 `authd` 时建议改成按“用户名 + IP”计数，或把阈值放宽到 10 次。
+* **Windows 家用机**：Docker Desktop 需要开机自启并保持用户登录，同时在电源设置里关闭睡眠，否则“长期稳定”不成立。
+* **Cloudflare 只承载控制面**：串流流量不经过 Tunnel，避免触发 Cloudflare 对视频流量的限制。
