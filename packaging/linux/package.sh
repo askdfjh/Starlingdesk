@@ -74,7 +74,14 @@ find "$APP/lib/qt6/plugins" -type f -name '*.so*' -print0 2>/dev/null \
     | xargs -0 -r -n1 -P"$JOBS" ldd 2>/dev/null \
     | awk '/=> \//{print $3} /^\//{print $1}' | sort -u > "$TMPLIBS" || true
 while IFS= read -r lib; do
-    collect "$lib"
+    [ -n "$lib" ] && [ -f "$lib" ] || continue
+    base="$(basename "$lib")"
+    echo "$base" | grep -Eq "$BLACKLIST" && continue
+    if [ ! -e "$APP/lib/$base" ]; then
+        # collect 只拷贝入参的依赖，插件直接依赖的库本身要先拷进来
+        cp -L "$lib" "$APP/lib/$base"
+        collect "$APP/lib/$base"
+    fi
 done < "$TMPLIBS"
 rm -f "$TMPLIBS"
 

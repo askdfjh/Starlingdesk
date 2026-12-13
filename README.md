@@ -27,6 +27,8 @@
 
 产物统一落在 `dist/bin/`，再被 `dist/pkg/` 与 `.deb` 引用。第三方源码已在 `third_party/`，构建不需要联网拉源码；Sunshine 的 FetchContent 缓存在 `.deps/fc/`。
 
+打包建议在目标最低 glibc 版本的系统上执行：deb 里随包的 `libstdc++` 会引用构建机的 GLIBC 符号，例如要支持 Ubuntu 22.04，就在 22.04 或更老的基线上打包。
+
 私有部署：`private/server-url.txt`（不入库）会在构建时注入默认账号服务地址；运行时可用环境变量 `RD_LOGIN_SERVER` 覆盖。公共仓库构建出的包默认是占位地址。
 
 ## 构建（Windows）
