@@ -4,19 +4,27 @@
 #include "SunshineHost.h"
 #include "Tailnet.h"
 
+#include <QAction>
+#include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSharedPointer>
 #include <QStackedWidget>
 #include <QStringList>
+#include <QStyle>
+#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -84,6 +92,30 @@ MainWindow::MainWindow(QWidget *parent)
     auto *bar = new QHBoxLayout;
     bar->addWidget(makeLabel(QStringLiteral("设备"), QStringLiteral("dim")));
     bar->addStretch(1);
+
+    m_preset = new QComboBox;
+    m_preset->addItem(QStringLiteral("1080p60 · 8M"), QStringLiteral("1080"));
+    m_preset->addItem(QStringLiteral("2K60 · 20M"), QStringLiteral("1440"));
+    m_preset->addItem(QStringLiteral("4K60 · 40M"), QStringLiteral("4k"));
+    m_fullscreen = new QCheckBox(QStringLiteral("全屏"));
+    {
+        QSettings ui;
+        const QString preset = ui.value(QStringLiteral("stream/preset"), QStringLiteral("1440")).toString();
+        const int idx = m_preset->findData(preset);
+        m_preset->setCurrentIndex(idx < 0 ? 1 : idx);
+        m_fullscreen->setChecked(ui.value(QStringLiteral("stream/fullscreen"), true).toBool());
+    }
+    connect(m_preset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        QSettings ui;
+        ui.setValue(QStringLiteral("stream/preset"), m_preset->currentData().toString());
+    });
+    connect(m_fullscreen, &QCheckBox::toggled, this, [](bool on) {
+        QSettings ui;
+        ui.setValue(QStringLiteral("stream/fullscreen"), on);
+    });
+    bar->addWidget(m_preset);
+    bar->addWidget(m_fullscreen);
+
     auto *refreshBtn = new QPushButton(QStringLiteral("刷新"));
     connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refresh);
     bar->addWidget(refreshBtn);
@@ -177,6 +209,7 @@ MainWindow::MainWindow(QWidget *parent)
             m_loginHint->setText(error);
         }
     });
+    connect(m_net, &Tailnet::refreshed, this, &MainWindow::onTailnetRefreshed);
     connect(m_loginBtn, &QPushButton::clicked, this, &MainWindow::onLoginClicked);
     connect(m_registerBtn, &QPushButton::clicked, this, &MainWindow::onRegisterClicked);
     connect(m_passEdit, &QLineEdit::returnPressed, this, &MainWindow::onLoginClicked);
@@ -191,6 +224,27 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_host = new SunshineHost(this);
     connect(m_host, &SunshineHost::changed, this, &MainWindow::refresh);
+    connect(m_host, &SunshineHost::toggleFinished, this,
+            [this](bool on, bool ok, const QString &error) {
+        m_allow->setEnabled(true);
+        m_toggling = true;
+        m_allow->setChecked(on && ok);
+        m_toggling = false;
+        if (m_trayAllow) {
+            m_trayAllow->setEnabled(true);
+            m_trayAllow->setChecked(on && ok);
+        }
+        if (!on) {
+            setStatus(QStringLiteral("已关闭被控"));
+        } else if (ok) {
+            setStatus(QStringLiteral("已开启被控"));
+        } else {
+            setStatus(QStringLiteral("被控未能启动：%1")
+                          .arg(error.isEmpty() ? QStringLiteral("见日志") : error));
+        }
+        refresh();
+    });
+    setupTray();
 
     // 首次探测放事件循环里跑：窗口先显示，起守护进程/被控不会把启动拖成白屏
     QTimer::singleShot(0, this, &MainWindow::refresh);
@@ -290,7 +344,7 @@ void MainWindow::addCard(const QString &hostName, const QString &os, const QStri
     connect(pair, &QPushButton::clicked, this, [this, ip] { pairWith(ip); });
     top->addWidget(pair);
 
-    auto *link = new QPushButton(QStringLiteral("连接 2K60"));
+    auto *link = new QPushButton(QStringLiteral("连接"));
     link->setObjectName(QStringLiteral("primary"));
     link->setEnabled(online);
     connect(link, &QPushButton::clicked, this, [this, ip] { connectTo(ip); });
@@ -318,7 +372,11 @@ void MainWindow::addCard(const QString &hostName, const QString &os, const QStri
 
 void MainWindow::refresh()
 {
-    const TailnetState st = m_net->refresh();
+    m_net->requestRefresh();
+}
+
+void MainWindow::onTailnetRefreshed(const TailnetState &st)
+{
     if (!st.ok) {
         clearDevices();
         m_lastSignature.clear();
@@ -373,18 +431,27 @@ void MainWindow::refresh()
 
         for (const Device &d : st.devices)
             addCard(d.host, d.os, d.ip, d.online, d.direct, d.endpoint);
+        if (st.devices.isEmpty()) {
+            auto *empty = makeLabel(QStringLiteral("当前账号下暂无其他设备\n在另一台电脑登录同一账号后会自动出现"),
+                                    QStringLiteral("dim"));
+            empty->setAlignment(Qt::AlignCenter);
+            empty->setWordWrap(true);
+            m_list->insertWidget(m_list->count() - 1, empty);
+        }
     }
 
-    // 被控进程状态可能独立变化（崩溃/手动停），同步勾选框
+    // 被控进程状态可能独立变化（崩溃/手动停），同步勾选框；切换过程中不要来回改
     const bool hostOn = m_host->running();
-    if (m_allow->isChecked() != hostOn) {
+    if (!m_host->busy() && m_allow->isChecked() != hostOn) {
         m_toggling = true;
         m_allow->setChecked(hostOn);
         m_toggling = false;
+        if (m_trayAllow)
+            m_trayAllow->setChecked(hostOn);
     }
 
     // 接入成功后自动开启被控，装完打开就能被别人连
-    if (running && !m_hostAuto && !hostOn) {
+    if (running && !m_hostAuto && !hostOn && !m_host->busy()) {
         m_toggling = true;
         m_allow->setChecked(true);
         m_toggling = false;
@@ -399,12 +466,56 @@ void MainWindow::connectTo(const QString &ip)
         setStatus(QStringLiteral("缺少 moonlight 组件"));
         return;
     }
+
+    QSettings ui;
+    const QString preset = ui.value(QStringLiteral("stream/preset"), QStringLiteral("1440")).toString();
+    QString resolution = QStringLiteral("--1440");
+    QString bitrate = QStringLiteral("20000");
+    if (preset == QStringLiteral("1080")) {
+        resolution = QStringLiteral("--1080");
+        bitrate = QStringLiteral("8000");
+    } else if (preset == QStringLiteral("4k")) {
+        resolution = QStringLiteral("--4k");
+        bitrate = QStringLiteral("40000");
+    }
+    const bool fullscreen = ui.value(QStringLiteral("stream/fullscreen"), true).toBool();
+
     setStatus(QStringLiteral("正在连接 %1 …").arg(ip));
-    QProcess::startDetached(moonlight, {QStringLiteral("stream"), ip, QStringLiteral("Desktop"),
-                                        QStringLiteral("--1440"), QStringLiteral("--fps"),
-                                        QStringLiteral("60"), QStringLiteral("--bitrate"),
-                                        QStringLiteral("20000"), QStringLiteral("--absolute-mouse"),
-                                        QStringLiteral("--display-mode"), QStringLiteral("fullscreen")});
+    auto *proc = new QProcess(this);
+    proc->setProgram(moonlight);
+    proc->setArguments({QStringLiteral("stream"), ip, QStringLiteral("Desktop"), resolution,
+                        QStringLiteral("--fps"), QStringLiteral("60"),
+                        QStringLiteral("--bitrate"), bitrate,
+                        QStringLiteral("--absolute-mouse"),
+                        QStringLiteral("--display-mode"),
+                        fullscreen ? QStringLiteral("fullscreen") : QStringLiteral("windowed")});
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+
+    auto output = QSharedPointer<QByteArray>::create();
+    connect(proc, &QProcess::readyRead, this, [proc, output] {
+        output->append(proc->readAll());
+        if (output->size() > 8192)
+            output->remove(0, output->size() - 4096);
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart)
+            setStatus(QStringLiteral("串流组件启动失败"));
+    });
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc, output, ip](int code, QProcess::ExitStatus) {
+        proc->deleteLater();
+        if (code != 0) {
+            const QStringList lines =
+                QString::fromUtf8(*output).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            const QString last = lines.isEmpty() ? QString() : lines.last().trimmed();
+            qWarning().noquote() << "串流退出" << code << last;
+            setStatus(QStringLiteral("串流失败：%1")
+                          .arg(last.isEmpty() ? QStringLiteral("见日志") : last));
+        } else {
+            setStatus(QStringLiteral("已断开 %1").arg(ip));
+        }
+    });
+    proc->start();
 }
 
 void MainWindow::pairWith(const QString &ip)
@@ -418,24 +529,81 @@ void MainWindow::onAllowToggled(bool on)
         return;
     // 用户（或自动流程）已经做过选择，别在定时刷新里反复自动纠回去/重试
     m_hostAuto = true;
+    if (m_trayAllow)
+        m_trayAllow->setChecked(on);
 
-    setStatus(on ? QStringLiteral("正在启动被控…") : QStringLiteral("正在停止被控…"));
-    QCoreApplication::processEvents();
-
-    const bool ok = m_host->setEnabled(on);
-    const bool now = m_host->running();
-
-    m_toggling = true;
-    m_allow->setChecked(now);
-    m_toggling = false;
-
-    if (!on) {
-        setStatus(QStringLiteral("已关闭被控"));
-    } else if (ok && now) {
-        setStatus(QStringLiteral("已开启被控"));
-    } else {
-        setStatus(QStringLiteral("被控未能启动：%1")
-                      .arg(m_host->lastError().isEmpty() ? QStringLiteral("见日志")
-                                                         : m_host->lastError()));
+    if (m_host->busy()) {
+        m_toggling = true;
+        m_allow->setChecked(m_host->running());
+        m_toggling = false;
+        if (m_trayAllow)
+            m_trayAllow->setChecked(m_allow->isChecked());
+        return;
     }
+
+    m_allow->setEnabled(false);
+    if (m_trayAllow)
+        m_trayAllow->setEnabled(false);
+    setStatus(on ? QStringLiteral("正在启动被控…") : QStringLiteral("正在停止被控…"));
+    m_host->setEnabled(on);
+}
+
+void MainWindow::setupTray()
+{
+    if (!QSystemTrayIcon::isSystemTrayAvailable())
+        return;
+
+    QIcon icon;
+#ifdef Q_OS_WIN
+    icon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.ico"));
+#else
+    icon = QIcon::fromTheme(QStringLiteral("starlingdesk"));
+#endif
+    if (icon.isNull())
+        icon = QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/starlingdesk.ico"));
+    if (icon.isNull())
+        icon = style()->standardIcon(QStyle::SP_ComputerIcon);
+
+    m_tray = new QSystemTrayIcon(icon, this);
+    m_tray->setToolTip(QStringLiteral("Starlingdesk"));
+    auto *menu = new QMenu(this);
+    QAction *show = menu->addAction(QStringLiteral("显示主窗口"));
+    connect(show, &QAction::triggered, this, [this] {
+        showNormal();
+        raise();
+        activateWindow();
+    });
+    m_trayAllow = menu->addAction(QStringLiteral("允许本机被控"));
+    m_trayAllow->setCheckable(true);
+    m_trayAllow->setChecked(m_allow->isChecked());
+    connect(m_trayAllow, &QAction::triggered, this, [this](bool on) {
+        if (m_allow->isChecked() != on)
+            m_allow->setChecked(on); // 统一走 onAllowToggled
+    });
+    QAction *quit = menu->addAction(QStringLiteral("退出 Starlingdesk"));
+    connect(quit, &QAction::triggered, this, [this] {
+        m_quitting = true;
+        qApp->quit();
+    });
+    m_tray->setContextMenu(menu);
+    connect(m_tray, &QSystemTrayIcon::activated, this,
+            [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+            showNormal();
+            raise();
+            activateWindow();
+        }
+    });
+    m_tray->show();
+}
+
+void MainWindow::closeEvent(QCloseEvent *e)
+{
+    // 关窗口只是收进托盘；被控端要继续跑，随时还能被远程连
+    if (!m_quitting && m_tray && m_tray->isVisible()) {
+        hide();
+        e->ignore();
+        return;
+    }
+    QWidget::closeEvent(e);
 }

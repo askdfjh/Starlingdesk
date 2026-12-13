@@ -4,20 +4,28 @@
 #include <QWidget>
 
 class QCheckBox;
+class QCloseEvent;
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 class QStackedWidget;
+class QSystemTrayIcon;
+class QAction;
 class QVBoxLayout;
 class Pairing;
 class SunshineHost;
 class Tailnet;
+struct TailnetState;
 
 class MainWindow : public QWidget {
     Q_OBJECT
 
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+
+protected:
+    void closeEvent(QCloseEvent *e) override;
 
 private slots:
     void refresh();
@@ -26,6 +34,8 @@ private slots:
     void onRegisterClicked();
 
 private:
+    void setupTray();
+    void onTailnetRefreshed(const TailnetState &st);
     void clearDevices();
     void addCard(const QString &host, const QString &os, const QString &ip,
                  bool online, bool direct, const QString &endpoint);
@@ -40,6 +50,8 @@ private:
     QLineEdit *m_passEdit = nullptr;
     QPushButton *m_loginBtn = nullptr;
     QPushButton *m_registerBtn = nullptr;
+    QComboBox *m_preset = nullptr;
+    QCheckBox *m_fullscreen = nullptr;
     QLabel *m_loginHint = nullptr;
     QLabel *m_account = nullptr;
     QLabel *m_local = nullptr;
@@ -50,6 +62,9 @@ private:
     Tailnet *m_net = nullptr;
     Pairing *m_pairing = nullptr;
     SunshineHost *m_host = nullptr;
+    QSystemTrayIcon *m_tray = nullptr;
+    QAction *m_trayAllow = nullptr;
+    bool m_quitting = false;
     bool m_toggling = false;
     bool m_hostAuto = false;
     // 用户主动点“重新登录”后停在登录页，定时刷新不要把人拽回设备列表

@@ -1,5 +1,7 @@
 #include "MainWindow.h"
 
+#include "LogRotate.h"
+
 #include <QApplication>
 #include <QDateTime>
 #include <QDir>
@@ -7,6 +9,7 @@
 #include <QMutex>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QSystemTrayIcon>
 #include <QTextStream>
 
 #include <cstdio>
@@ -34,12 +37,15 @@ void logToFile(QtMsgType type, const QMessageLogContext &, const QString &msg)
 {
     static QMutex lock;
     static QFile file;
+    static constexpr qint64 kMaxLog = 5 * 1024 * 1024;
     QMutexLocker guard(&lock);
 
     if (!file.isOpen()) {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(dir);
-        file.setFileName(dir + QStringLiteral("/starlingdesk.log"));
+        const QString path = dir + QStringLiteral("/starlingdesk.log");
+        rotateIfLarge(path, kMaxLog);
+        file.setFileName(path);
         file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
     }
 
@@ -57,6 +63,13 @@ void logToFile(QtMsgType type, const QMessageLogContext &, const QString &msg)
         out << QDateTime::currentDateTime().toString(Qt::ISODate) << ' ' << level << ' '
             << msg << '\n';
         out.flush();
+        if (file.size() >= kMaxLog) {
+            const QString path = file.fileName();
+            file.close();
+            rotateIfLarge(path, kMaxLog);
+            file.setFileName(path);
+            file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+        }
     }
     std::fprintf(stderr, "[%s] %s\n", level, qPrintable(msg));
     std::fflush(stderr);
@@ -132,6 +145,9 @@ int main(int argc, char *argv[])
     qInfo().noquote() << "启动 Starlingdesk" << QSysInfo::prettyProductName();
 
     QApplication app(argc, argv);
+    // 有托盘时关窗口只收进托盘，被控端继续跑
+    if (QSystemTrayIcon::isSystemTrayAvailable())
+        app.setQuitOnLastWindowClosed(false);
     app.setApplicationName(QStringLiteral("Starlingdesk"));
     app.setStyleSheet(QString::fromUtf8(kQss));
     qInfo().noquote() << "程序目录" << QCoreApplication::applicationDirPath() << "平台插件"

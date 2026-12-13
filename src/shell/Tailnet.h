@@ -11,6 +11,7 @@
 
 class QNetworkAccessManager;
 class QProcess;
+class QTimer;
 
 struct Device {
     QString host;
@@ -46,7 +47,8 @@ class Tailnet : public QObject {
 public:
     explicit Tailnet(QObject *parent = nullptr);
 
-    TailnetState refresh();
+    // 异步探测：结果通过 refreshed 信号返回；上一轮未结束时重复调用会被忽略
+    void requestRefresh();
 
     // 登录已有账号。401 直接报错，不会静默注册。
     void login(const QString &user, const QString &password);
@@ -55,10 +57,14 @@ public:
 
 signals:
     void loginFinished(bool ok, const QString &error);
+    void refreshed(const TailnetState &state);
 
 private:
-    QByteArray statusJson();
-    bool startDaemon();
+    void startStatusProbe(bool firstProbe);
+    void handleStatus(const QByteArray &json);
+    void emitError(const QString &message);
+    bool launchDaemon();
+    void pollDaemon(int attempt);
     void pokeDirect(const QString &ip);
     QString socketPath() const;
     static QString dedicatedSocket();
@@ -77,7 +83,6 @@ private:
 
     QString m_cli;
     QString m_daemon;
-    QString m_error;
     QString m_loginOutput;
     QString m_pendingUser;
     QString m_pendingPassword;
@@ -91,4 +96,8 @@ private:
     QNetworkAccessManager *m_auth = nullptr;
     QProcess *m_daemonProc = nullptr;
     QProcess *m_loginProc = nullptr;
+    QProcess *m_statusProc = nullptr;
+    QTimer *m_statusTimer = nullptr;
+    bool m_statusTimedOut = false;
+    bool m_daemonPolling = false;
 };

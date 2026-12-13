@@ -18,6 +18,7 @@
 #include <QSysInfo>
 #include <QTemporaryFile>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 
 #include <functional>
@@ -108,6 +109,14 @@ Tailnet::Tailnet(QObject *parent)
     , m_daemon(findTool(QStringLiteral("tailscaled")))
     , m_auth(new QNetworkAccessManager(this))
 {
+    m_statusTimer = new QTimer(this);
+    m_statusTimer->setSingleShot(true);
+    connect(m_statusTimer, &QTimer::timeout, this, [this] {
+        if (m_statusProc) {
+            m_statusTimedOut = true;
+            m_statusProc->kill();
+        }
+    });
 }
 
 QString Tailnet::socketPath() const
@@ -147,24 +156,12 @@ QStringList Tailnet::cliArgs(const QStringList &args) const
     return all;
 }
 
-QByteArray Tailnet::statusJson()
-{
-    if (m_cli.isEmpty())
-        return {};
-
-    QProcess p;
-    p.start(m_cli, cliArgs({QStringLiteral("status"), QStringLiteral("--json")}));
-    if (!p.waitForFinished(4000))
-        return {};
-    return p.readAllStandardOutput();
-}
-
-bool Tailnet::startDaemon()
+bool Tailnet::launchDaemon()
 {
     if (m_daemonProc)
         return true;
     if (m_daemon.isEmpty()) {
-        m_error = QStringLiteral("缺少 tailscaled");
+        emitError(QStringLiteral("缺少 tailscaled"));
         return false;
     }
 
@@ -197,48 +194,134 @@ bool Tailnet::startDaemon()
     });
     m_daemonProc->start();
     qWarning().noquote() << "启动网络层:" << program << args.join(' ');
-
-    // 等套接字出现
-    const QString sock = socketPath();
-    for (int i = 0; i < 40; ++i) {
-        if (QFileInfo::exists(sock))
-            break;
-        QThread::msleep(150);
-    }
-    if (!QFileInfo::exists(sock)) {
-        m_error = QStringLiteral("网络层未能启动");
-        return false;
-    }
     return true;
 }
 
-TailnetState Tailnet::refresh()
+void Tailnet::pollDaemon(int attempt)
 {
-    TailnetState st;
+    m_daemonPolling = true;
+    if (m_statusProc) {
+        m_daemonPolling = false;
+        return;
+    }
+    if (QFileInfo::exists(socketPath())) {
+        m_daemonPolling = false;
+        startStatusProbe(false);
+        return;
+    }
+    if (!m_daemonProc || attempt >= 40) {
+        m_daemonPolling = false;
+        emitError(QStringLiteral("网络层未能启动"));
+        return;
+    }
+    QTimer::singleShot(150, this, [this, attempt] {
+        if (m_statusProc) {
+            m_daemonPolling = false;
+            return;
+        }
+        pollDaemon(attempt + 1);
+    });
+}
+
+void Tailnet::requestRefresh()
+{
+    if (m_statusProc)
+        return; // 上一轮还没结束，别让 4 秒定时器堆积
+    if (m_cli.isEmpty()) {
+        emitError(QStringLiteral("缺少 tailscale 组件"));
+        return;
+    }
 
     if (!m_probed) {
-        // 专用守护进程在就直接用它；否则系统里的 tailscaled 可用就复用，再不行起随包的
-        if (dedicatedSocket().isEmpty()) {
-            const QByteArray json = statusJson();
-            m_bundled = !QJsonDocument::fromJson(json).isObject();
-        } else {
+        // 专用守护进程在就直接用它；否则先问系统里的 tailscaled，不可用再起随包的
+        if (!dedicatedSocket().isEmpty()) {
             m_bundled = false;
+            m_probed = true;
+        } else {
+            startStatusProbe(true);
+            return;
         }
-        m_probed = true;
     }
 
-    if (m_bundled && !startDaemon()) {
-        st.error = m_error;
-        return st;
+    if (m_bundled) {
+        if (!m_daemonProc && !launchDaemon())
+            return;
+        if (!QFileInfo::exists(socketPath())) {
+            if (!m_daemonPolling)
+                pollDaemon(0);
+            return;
+        }
     }
+    startStatusProbe(false);
+}
 
-    const QByteArray json = statusJson();
+void Tailnet::startStatusProbe(bool firstProbe)
+{
+    if (m_statusProc)
+        return;
+
+    m_statusTimedOut = false;
+    m_statusProc = new QProcess(this);
+    m_statusProc->setProgram(m_cli);
+    m_statusProc->setArguments(cliArgs({QStringLiteral("status"), QStringLiteral("--json")}));
+    m_statusProc->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(m_statusProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+        if (e != QProcess::FailedToStart || !m_statusProc)
+            return;
+        m_statusTimer->stop();
+        QProcess *proc = m_statusProc;
+        m_statusProc = nullptr;
+        proc->deleteLater();
+        emitError(QStringLiteral("网络层无响应"));
+    });
+    connect(m_statusProc, &QProcess::finished, this, [this, firstProbe](int code) {
+        if (!m_statusProc)
+            return; // FailedToStart 已经处理过
+        m_statusTimer->stop();
+        QProcess *proc = m_statusProc;
+        m_statusProc = nullptr;
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+
+        if (m_statusTimedOut) {
+            emitError(QStringLiteral("网络层无响应"));
+            return;
+        }
+        if (firstProbe) {
+            m_probed = true;
+            if (QJsonDocument::fromJson(out).isObject()) {
+                m_bundled = false;
+                handleStatus(out);
+                return;
+            }
+            m_bundled = true;
+            if (!launchDaemon())
+                return;
+            if (QFileInfo::exists(socketPath()))
+                startStatusProbe(false);
+            else
+                pollDaemon(0);
+            return;
+        }
+        if (code != 0 && out.isEmpty()) {
+            emitError(QStringLiteral("网络层无响应"));
+            return;
+        }
+        handleStatus(out);
+    });
+    m_statusTimer->start(4000);
+    m_statusProc->start();
+}
+
+void Tailnet::handleStatus(const QByteArray &json)
+{
     const QJsonDocument doc = QJsonDocument::fromJson(json);
     if (!doc.isObject()) {
-        st.error = QStringLiteral("网络层无响应");
-        return st;
+        emitError(QStringLiteral("网络层无响应"));
+        return;
     }
 
+    TailnetState st;
     const QJsonObject root = doc.object();
     st.ok = true;
     st.backend = root.value(QStringLiteral("BackendState")).toString();
@@ -250,8 +333,12 @@ TailnetState Tailnet::refresh()
     if (!selfIps.isEmpty())
         st.selfIp = selfIps.first().toString();
 
+    // 多用户/共享节点时不能盲取第一个用户，必须按 Self.UserID 精确匹配
     const QJsonObject users = root.value(QStringLiteral("User")).toObject();
-    if (!users.isEmpty())
+    const QString uid = QString::number(self.value(QStringLiteral("UserID")).toInteger());
+    if (users.contains(uid))
+        st.login = users.value(uid).toObject().value(QStringLiteral("LoginName")).toString();
+    else if (!users.isEmpty())
         st.login = users.begin().value().toObject().value(QStringLiteral("LoginName")).toString();
 
     const QJsonObject peers = root.value(QStringLiteral("Peer")).toObject();
@@ -270,7 +357,14 @@ TailnetState Tailnet::refresh()
             pokeDirect(d.ip);
         st.devices.append(d);
     }
-    return st;
+    emit refreshed(st);
+}
+
+void Tailnet::emitError(const QString &message)
+{
+    TailnetState st;
+    st.error = message;
+    emit refreshed(st);
 }
 
 void Tailnet::pokeDirect(const QString &ip)

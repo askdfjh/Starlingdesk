@@ -3,6 +3,8 @@
 #include <QObject>
 #include <QString>
 
+#include <functional>
+
 class QProcess;
 
 // 被控端：由壳托管 Sunshine 进程，并把 Web 凭据写成账号登录时下发的配对口令
@@ -15,19 +17,22 @@ public:
     ~SunshineHost() override;
 
     bool running() const;
-    // 成功返回 true；失败原因见 lastError()
-    bool setEnabled(bool on);
+    bool busy() const { return m_busy; }
+    // 异步启停；结果通过 toggleFinished 返回
+    void setEnabled(bool on);
     QString lastError() const { return m_lastError; }
 
 signals:
     void changed();
+    void toggleFinished(bool on, bool ok, const QString &error);
 
 private:
     bool ensureCredentials(QString *detail);
     bool startHost(QString *detail);
     void stopHost();
-    bool stopSystemService();
-    void waitForPort(bool up);
+    void stopSystemServiceAsync(std::function<void()> then);
+    void pollPort(int attempt);
+    void finishToggle(bool on, bool ok, const QString &error);
 
     QString binary() const;
     QString configDir() const;
@@ -37,4 +42,6 @@ private:
 
     QProcess *m_proc = nullptr;
     QString m_lastError;
+    bool m_busy = false;
+    bool m_portUp = false;
 };

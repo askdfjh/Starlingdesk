@@ -1,5 +1,6 @@
 #include "SunshineHost.h"
 
+#include "LogRotate.h"
 #include "Tailnet.h"
 
 #include <QCryptographicHash>
@@ -12,7 +13,7 @@
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QTcpSocket>
-#include <QThread>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -20,13 +21,6 @@ namespace {
 
 // Sunshine Web 用户名；口令不用固定值，而是登录时下发的同账号共享配对口令
 const char *kUser = "starlingdesk";
-
-bool portOpen()
-{
-    QTcpSocket sock;
-    sock.connectToHost(QStringLiteral("127.0.0.1"), 47989);
-    return sock.waitForConnected(300);
-}
 
 } // namespace
 
@@ -75,7 +69,8 @@ bool SunshineHost::running() const
 {
     if (m_proc && m_proc->state() != QProcess::NotRunning)
         return true;
-    return portOpen();
+    // 端口状态由异步探测维护，4 秒刷新不再同步阻塞
+    return m_portUp;
 }
 
 bool SunshineHost::ensureCredentials(QString *detail)
@@ -153,33 +148,75 @@ bool SunshineHost::ensureCredentials(QString *detail)
     return true;
 }
 
-bool SunshineHost::stopSystemService()
+void SunshineHost::stopSystemServiceAsync(std::function<void()> then)
 {
 #ifdef Q_OS_WIN
-    return true;
+    then();
 #else
-    QProcess status;
-    status.start(QStringLiteral("systemctl"),
-                 {QStringLiteral("is-active"), QStringLiteral("sunshine")});
-    if (!status.waitForFinished(3000)
-        || status.readAllStandardOutput().trimmed() != QStringLiteral("active"))
-        return true; // 系统服务本来就没跑
-
-    QProcess::startDetached(QStringLiteral("sudo"),
-                            {QStringLiteral("-n"), QStringLiteral("systemctl"),
-                             QStringLiteral("stop"), QStringLiteral("sunshine")});
-    waitForPort(false);
-    return true;
+    auto *check = new QProcess(this);
+    check->setProgram(QStringLiteral("systemctl"));
+    check->setArguments({QStringLiteral("is-active"), QStringLiteral("sunshine")});
+    check->setProcessChannelMode(QProcess::MergedChannels);
+    connect(check, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, check, then](int, QProcess::ExitStatus) {
+        const QByteArray out = check->readAll().trimmed();
+        check->deleteLater();
+        if (out != QByteArrayLiteral("active")) {
+            then(); // 系统服务本来就没跑
+            return;
+        }
+        auto *stop = new QProcess(this);
+        stop->setProgram(QStringLiteral("sudo"));
+        stop->setArguments({QStringLiteral("-n"), QStringLiteral("systemctl"),
+                            QStringLiteral("stop"), QStringLiteral("sunshine")});
+        stop->setProcessChannelMode(QProcess::MergedChannels);
+        connect(stop, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, stop, then](int, QProcess::ExitStatus) {
+            stop->deleteLater();
+            then();
+        });
+        stop->start();
+    });
+    check->start();
 #endif
 }
 
-void SunshineHost::waitForPort(bool up)
+void SunshineHost::pollPort(int attempt)
 {
-    for (int i = 0; i < 40; ++i) {
-        if (portOpen() == up)
-            return;
-        QThread::msleep(250);
+    if (!m_proc || m_proc->state() == QProcess::NotRunning) {
+        finishToggle(true, false, QStringLiteral("被控组件启动失败"));
+        return;
     }
+    if (attempt >= 60) {
+        stopHost();
+        finishToggle(true, false, QStringLiteral("被控组件没有就绪，见 %1").arg(logPath()));
+        return;
+    }
+
+    auto *sock = new QTcpSocket(this);
+    connect(sock, &QTcpSocket::connected, this, [this, sock] {
+        sock->disconnect(this);
+        sock->deleteLater();
+        m_portUp = true;
+        finishToggle(true, true, QString());
+    });
+    connect(sock, &QTcpSocket::errorOccurred, this,
+            [this, sock, attempt](QAbstractSocket::SocketError) {
+        sock->deleteLater();
+        QTimer::singleShot(250, this, [this, attempt] { pollPort(attempt + 1); });
+    });
+    sock->connectToHost(QStringLiteral("127.0.0.1"), 47989);
+}
+
+void SunshineHost::finishToggle(bool on, bool ok, const QString &error)
+{
+    m_busy = false;
+    if (!ok)
+        m_lastError = error;
+    if (!on)
+        m_portUp = false;
+    emit changed();
+    emit toggleFinished(on, ok, error);
 }
 
 bool SunshineHost::startHost(QString *detail)
@@ -191,6 +228,7 @@ bool SunshineHost::startHost(QString *detail)
     }
 
     QDir().mkpath(QFileInfo(logPath()).absolutePath());
+    rotateIfLarge(logPath(), 10 * 1024 * 1024);
 
     m_proc = new QProcess(this);
     m_proc->setProgram(exe);
@@ -212,17 +250,7 @@ bool SunshineHost::startHost(QString *detail)
         m_proc = nullptr;
         return false;
     }
-
-    for (int i = 0; i < 60; ++i) {
-        if (portOpen())
-            return true;
-        if (m_proc->state() == QProcess::NotRunning)
-            break;
-        QThread::msleep(250);
-    }
-    *detail = QStringLiteral("被控组件没有就绪，见 %1").arg(logPath());
-    stopHost();
-    return false;
+    return true;
 }
 
 void SunshineHost::stopHost()
@@ -231,39 +259,49 @@ void SunshineHost::stopHost()
         QProcess *proc = m_proc;
         m_proc = nullptr;
         proc->disconnect(this);
-        proc->terminate();
-        if (!proc->waitForFinished(5000))
-            proc->kill();
-        proc->deleteLater();
+        if (proc->state() == QProcess::NotRunning) {
+            proc->deleteLater();
+        } else {
+            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                    proc, &QObject::deleteLater);
+            proc->terminate();
+            QTimer::singleShot(3000, proc, [proc] {
+                if (proc->state() != QProcess::NotRunning)
+                    proc->kill();
+            });
+        }
     }
-#ifndef Q_OS_WIN
-    if (portOpen()) {
-        QProcess::startDetached(QStringLiteral("sudo"),
-                                {QStringLiteral("-n"), QStringLiteral("systemctl"),
-                                 QStringLiteral("stop"), QStringLiteral("sunshine")});
-    }
-#endif
-    waitForPort(false);
+    m_portUp = false;
 }
 
-bool SunshineHost::setEnabled(bool on)
+void SunshineHost::setEnabled(bool on)
 {
-    QString detail;
+    if (m_busy)
+        return;
+
     m_lastError.clear();
-    if (on) {
-        if (!m_proc) { // 已是我们托管的进程就不重复启动
-            // 先备好凭据再动系统服务：没登录/没口令时不要影响机器上已有的 Sunshine
-            if (!ensureCredentials(&detail)) {
-                m_lastError = detail;
-            } else {
-                stopSystemService();
-                if (!startHost(&detail))
-                    m_lastError = detail;
-            }
-        }
-    } else {
+    if (!on) {
         stopHost();
+        m_busy = false;
+        m_portUp = false;
+        emit changed();
+        emit toggleFinished(false, true, QString());
+        return;
     }
-    emit changed();
-    return m_lastError.isEmpty();
+
+    m_busy = true;
+    QString detail;
+    // 先备好凭据再动系统服务：没登录/没口令时不要影响机器上已有的 Sunshine
+    if (!ensureCredentials(&detail)) {
+        finishToggle(true, false, detail);
+        return;
+    }
+    stopSystemServiceAsync([this] {
+        QString err;
+        if (!startHost(&err)) {
+            finishToggle(true, false, err);
+            return;
+        }
+        pollPort(0);
+    });
 }
