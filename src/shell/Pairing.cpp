@@ -148,7 +148,10 @@ void Pairing::pollPending()
         if (pairings.isEmpty())
             return;
 
-        const QJsonObject item = pairings.first().toObject();
+        // Sunshine 按过期时间升序返回待配对列表，最旧的在最前；
+        // 之前失败的请求会一直留在最前面，取 first() 会把 PIN 提交给旧请求，
+        // 导致每次配对都失败、下次再配。最新的请求在末尾。
+        const QJsonObject item = pairings.last().toObject();
         const QString id = item.value(QStringLiteral("id")).toString();
         if (id.isEmpty())
             return;
