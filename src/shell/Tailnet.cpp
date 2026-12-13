@@ -168,8 +168,11 @@ bool Tailnet::launchDaemon()
     QDir().mkpath(QFileInfo(socketPath()).absolutePath());
 
     QStringList args;
-    args << QStringLiteral("--tun=starlingdesk0")
-         << QStringLiteral("--state=") + statePath()
+#ifndef Q_OS_WIN
+    // Linux/macOS 用独立网卡名；Windows 的 --tun 只接受 wintun/tap，默认即 wintun
+    args << QStringLiteral("--tun=starlingdesk0");
+#endif
+    args << QStringLiteral("--state=") + statePath()
          << QStringLiteral("--socket=") + socketPath()
          // 固定端口是直连的前提，随机端口会让打洞永远失败
          << QStringLiteral("--port=41641");

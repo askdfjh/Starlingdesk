@@ -560,8 +560,10 @@ void MainWindow::launchStream(const QString &ip, bool retried)
         proc->deleteLater();
         const QString text = QString::fromUtf8(*output);
         const bool notPaired = text.contains(QStringLiteral("not paired"), Qt::CaseInsensitive)
+            || text.contains(QStringLiteral("pairing failed"), Qt::CaseInsensitive)
             || text.contains(QStringLiteral("尚未配对"))
-            || text.contains(QStringLiteral("未配对"));
+            || text.contains(QStringLiteral("未配对"))
+            || text.contains(QStringLiteral("配对失败"));
         if (!retried && notPaired) {
             // 本地记录说已配对，但 Moonlight 实际没有证书：清标记并重配一次
             m_pairing->markPaired(ip, false);
@@ -571,6 +573,8 @@ void MainWindow::launchStream(const QString &ip, bool retried)
             return;
         }
         if (code != 0) {
+            // 主机重置、证书失效等都会让串流失败；清掉配对标记，下次点击会重新配对
+            m_pairing->markPaired(ip, false);
             const QStringList lines =
                 QString::fromUtf8(*output).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
             const QString last = lines.isEmpty() ? QString() : lines.last().trimmed();
