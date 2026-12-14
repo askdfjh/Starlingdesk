@@ -25,6 +25,58 @@ namespace {
 // Sunshine Web 用户名；口令不用固定值，而是登录时下发的同账号共享配对口令
 const char *kUser = "starlingdesk";
 
+QJsonObject readStateObject(const QString &path)
+{
+    QJsonObject obj;
+    QFile in(path);
+    if (in.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(in.readAll());
+        if (doc.isObject())
+            obj = doc.object();
+    }
+    return obj;
+}
+
+// 把同账号设备公钥合进 Sunshine 状态的 root.named_devices，返回新的 root
+QJsonObject trustedRoot(QJsonObject root, const QVector<PeerDevice> &peers,
+                        const QString &uniqueId)
+{
+    if (!uniqueId.isEmpty() || !root.contains(QStringLiteral("uniqueid")))
+        root.insert(QStringLiteral("uniqueid"), uniqueId);
+
+    // Sunshine 只认精确匹配的客户端证书；同账号每台机器都只上报自己的公钥
+    QJsonArray nodes;
+    for (const PeerDevice &peer : peers) {
+        if (peer.deviceId.isEmpty() || peer.clientCert.isEmpty())
+            continue;
+        QJsonObject node;
+        node.insert(QStringLiteral("name"),
+                    peer.hostname.isEmpty() ? peer.deviceId : peer.hostname);
+        node.insert(QStringLiteral("cert"), peer.clientCert);
+        node.insert(QStringLiteral("uuid"), peer.deviceId);
+        node.insert(QStringLiteral("enabled"), true);
+        nodes.append(node);
+    }
+    // 空数组在 boost property_tree 里会被读成一个空字符串节点，干脆不写这个键
+    if (nodes.isEmpty())
+        root.remove(QStringLiteral("named_devices"));
+    else
+        root.insert(QStringLiteral("named_devices"), nodes);
+    return root;
+}
+
+bool writeStateObject(const QString &path, const QJsonObject &obj)
+{
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    const QByteArray data = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    const bool ok = out.write(data) == data.size();
+    out.close();
+    return ok;
+}
+
 } // namespace
 
 SunshineHost::SunshineHost(QObject *parent)
@@ -193,49 +245,18 @@ bool SunshineHost::ensureCredentials(QString *detail)
     return true;
 }
 
-QString SunshineHost::writeTrustState(const QVector<PeerDevice> &peers)
+bool SunshineHost::writeTrustState(const QVector<PeerDevice> &peers)
 {
     const QString path = statePath();
-    QJsonObject obj;
-    QFile in(path);
-    if (in.open(QIODevice::ReadOnly)) {
-        const QJsonDocument doc = QJsonDocument::fromJson(in.readAll());
-        if (doc.isObject())
-            obj = doc.object();
-    }
-    QJsonObject root = obj.value(QStringLiteral("root")).toObject();
-    if (m_identity)
-        root.insert(QStringLiteral("uniqueid"), m_identity->hostUniqueId());
-
-    // Sunshine 只认精确匹配的客户端证书；同账号每台机器都只上报自己的公钥
-    QJsonArray nodes;
-    for (const PeerDevice &peer : peers) {
-        if (peer.deviceId.isEmpty() || peer.clientCert.isEmpty())
-            continue;
-        QJsonObject node;
-        node.insert(QStringLiteral("name"),
-                    peer.hostname.isEmpty() ? peer.deviceId : peer.hostname);
-        node.insert(QStringLiteral("cert"), peer.clientCert);
-        node.insert(QStringLiteral("uuid"), peer.deviceId);
-        node.insert(QStringLiteral("enabled"), true);
-        nodes.append(node);
-    }
-    // 空数组在 boost property_tree 里会被读成一个空字符串节点，干脆不写这个键
-    if (nodes.isEmpty())
-        root.remove(QStringLiteral("named_devices"));
-    else
-        root.insert(QStringLiteral("named_devices"), nodes);
-    obj.insert(QStringLiteral("root"), root);
-
-    QFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QJsonObject obj = readStateObject(path);
+    obj.insert(QStringLiteral("root"),
+               trustedRoot(obj.value(QStringLiteral("root")).toObject(), peers,
+                           m_identity ? m_identity->hostUniqueId() : QString()));
+    if (!writeStateObject(path, obj)) {
         qWarning().noquote() << "写入被控端状态失败:" << path;
-        return QString();
+        return false;
     }
-    out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
-    out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    out.close();
-    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    return true;
 }
 
 void SunshineHost::applyTrustedDevices(const QVector<PeerDevice> &peers)
@@ -244,19 +265,22 @@ void SunshineHost::applyTrustedDevices(const QVector<PeerDevice> &peers)
     if (!m_identity || pairKey().isEmpty())
         return;
 
-    // 只在信任名单真的变了才动 Sunshine，避免每轮刷新都重启
-    QString before;
-    QFile in(statePath());
-    if (in.open(QIODevice::ReadOnly)) {
-        const QJsonObject root = QJsonDocument::fromJson(in.readAll())
-                                     .object()
-                                     .value(QStringLiteral("root"))
-                                     .toObject();
-        before = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
-    }
-    const QString after = writeTrustState(peers);
-    if (after.isEmpty() || after == before)
+    const QString path = statePath();
+    QJsonObject obj = readStateObject(path);
+    const QJsonObject oldRoot = obj.value(QStringLiteral("root")).toObject();
+    const QJsonObject root = trustedRoot(oldRoot, peers, m_identity->hostUniqueId());
+
+    // 先算后比：没变就不落盘、也不重启（同步每 60 秒一次，状态文件不该被反复重写）
+    if (QJsonDocument(root).toJson(QJsonDocument::Compact)
+        == QJsonDocument(oldRoot).toJson(QJsonDocument::Compact)) {
         return;
+    }
+
+    obj.insert(QStringLiteral("root"), root);
+    if (!writeStateObject(path, obj)) {
+        qWarning().noquote() << "写入被控端状态失败:" << path;
+        return;
+    }
 
     // 新增/移除设备后必须重启才能重新加载信任链；没有会话时会瞬间完成，
     // 有会话时其它主控会短暂断开，这比新设备一直连不上更可控

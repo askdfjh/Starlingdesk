@@ -503,8 +503,9 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         switchPage(kDevicesIdx);
 
     QStringList sig{st.backend, st.login, st.selfHost, st.selfIp};
+    // 不带 endpoint：直连/中继地址会随网络抖动，会把整页设备卡反复重建
     for (const Device &d : st.devices)
-        sig << d.host << d.os << d.ip << d.endpoint
+        sig << d.host << d.os << d.ip
             << (d.online ? QStringLiteral("1") : QStringLiteral("0"))
             << (d.direct ? QStringLiteral("1") : QStringLiteral("0"));
     const QString signature = sig.join(QChar(0x1f));

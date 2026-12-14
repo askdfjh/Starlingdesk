@@ -18,6 +18,8 @@
 #include <QUuid>
 #include <QUrl>
 
+#include <algorithm>
+
 namespace {
 
 QString newUuid()
@@ -49,6 +51,8 @@ DeviceIdentity::DeviceIdentity(QObject *parent)
     const QString user = settings.value(QStringLiteral("account/username")).toString();
     if (user == settings.value(QStringLiteral("account/token_user")).toString())
         m_token = settings.value(QStringLiteral("account/token")).toString();
+    // 先把本机设备 ID 落盘，parseDevices 才有依据把自己从信任名单里排除
+    deviceId();
     loadCache();
 }
 
@@ -416,6 +420,10 @@ QVector<PeerDevice> DeviceIdentity::parseDevices(const QJsonObject &root)
         if (!peer.deviceId.isEmpty() && peer.deviceId != selfId)
             out.append(peer);
     }
+    // 服务端按 map 遍历返回，顺序随机；这里按设备 ID 排稳，避免把“顺序变了”误判成“名单变了”
+    std::sort(out.begin(), out.end(), [](const PeerDevice &a, const PeerDevice &b) {
+        return a.deviceId < b.deviceId;
+    });
     return out;
 }
 
@@ -448,8 +456,14 @@ void DeviceIdentity::saveCache()
     }
     QJsonObject root;
     root.insert(QStringLiteral("devices"), list);
+    const QByteArray raw = QJsonDocument(root).toJson(QJsonDocument::Compact);
+
     QSettings cache;
-    cache.setValue(QStringLiteral("identity/devices"),
-                   QJsonDocument(root).toJson(QJsonDocument::Compact));
+    // 60 秒一次的同步大多数时候没有变化，别为了写而写
+    if (cache.value(QStringLiteral("identity/devices_user")).toString() == user
+        && cache.value(QStringLiteral("identity/devices")).toByteArray() == raw) {
+        return;
+    }
+    cache.setValue(QStringLiteral("identity/devices"), raw);
     cache.setValue(QStringLiteral("identity/devices_user"), user);
 }

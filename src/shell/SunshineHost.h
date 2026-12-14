@@ -52,8 +52,7 @@ private:
     QString logPath() const;
     QString configuredHostCert() const;
     QString configuredHostKey() const;
-    QString writeTrustState(const QVector<PeerDevice> &peers);
-
+    bool writeTrustState(const QVector<PeerDevice> &peers);
     QProcess *m_proc = nullptr;
     DeviceIdentity *m_identity = nullptr;
     QString m_lastError;
