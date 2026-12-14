@@ -12,11 +12,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QUrl>
 
 #include <algorithm>
 
@@ -77,11 +81,44 @@ bool writeStateObject(const QString &path, const QJsonObject &obj)
     return ok;
 }
 
+// Sunshine 自己的 save_state() 走 Boost property_tree，会把 enabled 落成字符串 "true"/"false"；
+// Qt 这边写的是布尔值。统一归一化后再比较，免得同一份名单被当成“变了”而多重启一次。
+QJsonObject canonicalRoot(QJsonObject root)
+{
+    QJsonArray devices = root.value(QStringLiteral("named_devices")).toArray();
+    if (devices.isEmpty())
+        return root;
+    for (int i = 0; i < devices.size(); ++i) {
+        QJsonObject node = devices.at(i).toObject();
+        const QJsonValue enabled = node.value(QStringLiteral("enabled"));
+        if (enabled.isString()) {
+            node.insert(QStringLiteral("enabled"),
+                        enabled.toString().compare(QStringLiteral("false"),
+                                                   Qt::CaseInsensitive) != 0);
+        } else if (!enabled.isBool()) {
+            node.insert(QStringLiteral("enabled"), true);
+        }
+        devices.replace(i, node);
+    }
+    root.insert(QStringLiteral("named_devices"), devices);
+    return root;
+}
+
 } // namespace
 
 SunshineHost::SunshineHost(QObject *parent)
     : QObject(parent)
 {
+    // 有会话在跑时不能重启被控端，否则正在看画面的人直接被踢；每 10 秒复检一次空闲
+    m_deferTimer = new QTimer(this);
+    m_deferTimer->setInterval(10000);
+    connect(m_deferTimer, &QTimer::timeout, this, [this] {
+        if (!m_pendingRestart) {
+            m_deferTimer->stop();
+            return;
+        }
+        checkServerBusy();
+    });
 }
 
 SunshineHost::~SunshineHost()
@@ -284,8 +321,8 @@ void SunshineHost::applyTrustedDevices(const QVector<PeerDevice> &peers)
     const QJsonObject root = trustedRoot(oldRoot, peers, m_identity->hostUniqueId());
 
     // 先算后比：没变就不落盘、也不重启（同步每 60 秒一次，状态文件不该被反复重写）
-    if (QJsonDocument(root).toJson(QJsonDocument::Compact)
-        == QJsonDocument(oldRoot).toJson(QJsonDocument::Compact)) {
+    if (QJsonDocument(canonicalRoot(root)).toJson(QJsonDocument::Compact)
+        == QJsonDocument(canonicalRoot(oldRoot)).toJson(QJsonDocument::Compact)) {
         return;
     }
 
@@ -295,15 +332,61 @@ void SunshineHost::applyTrustedDevices(const QVector<PeerDevice> &peers)
         return;
     }
 
-    // 新增/移除设备后必须重启才能重新加载信任链；没有会话时会瞬间完成，
-    // 有会话时其它主控会短暂断开，这比新设备一直连不上更可控
-    if (running() && !m_busy)
+    if (!running() || m_busy)
+        return;
+
+    if (peers.isEmpty()) {
+        // 权限要立刻回收（全部解绑、切服），不等人
         restartHost();
+        return;
+    }
+    // 名单变了但可能正有人在串流：本轮先探测，忙就挂到空闲再重载
+    checkServerBusy();
+}
+
+void SunshineHost::checkServerBusy()
+{
+    if (!running()) {
+        stopDeferredRestart();
+        return;
+    }
+    if (m_busy)
+        return;
+
+    if (!m_localProbe)
+        m_localProbe = privateNetworkManager(this); // 本机回环，禁用系统代理
+
+    QNetworkRequest req(QUrl(QStringLiteral("http://127.0.0.1:47989/serverinfo")));
+    req.setTransferTimeout(1500);
+    QNetworkReply *reply = m_localProbe->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const bool busy = reply->error() == QNetworkReply::NoError
+            && reply->readAll().contains("SUNSHINE_SERVER_BUSY");
+        if (busy) {
+            // 有活跃串流：挂起重启，定时器下一轮再看；探测失败按空闲处理，保持原有行为
+            m_pendingRestart = true;
+            if (!m_deferTimer->isActive())
+                m_deferTimer->start();
+            return;
+        }
+        stopDeferredRestart();
+        if (running() && !m_busy)
+            restartHost();
+    });
+}
+
+void SunshineHost::stopDeferredRestart()
+{
+    m_pendingRestart = false;
+    if (m_deferTimer)
+        m_deferTimer->stop();
 }
 
 void SunshineHost::restartHost()
 {
     m_busy = true;
+    stopDeferredRestart();
     stopHost();
     QTimer::singleShot(300, this, [this] {
         QString err;
@@ -424,6 +507,7 @@ bool SunshineHost::startHost(QString *detail)
 
 void SunshineHost::stopHost()
 {
+    stopDeferredRestart();
     if (m_proc) {
         QProcess *proc = m_proc;
         m_proc = nullptr;

@@ -30,6 +30,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -944,8 +945,6 @@ void MainWindow::clearAccountSession()
         m_host->applyTrustedDevices({});
     if (m_identity)
         m_identity->setToken(QString());
-    if (m_net)
-        m_net->logout();
 
     QSettings settings;
     for (const char *key : {"account/token", "account/token_user", "account/pairkey",
@@ -962,7 +961,8 @@ void MainWindow::clearAccountSession()
 void MainWindow::applyServerConfig(const QString &server)
 {
     const QString previous = ServerConfig::loadConfiguredServerUrl();
-    if (!previous.isEmpty() && previous != server) {
+    const bool switching = !previous.isEmpty() && previous != server;
+    if (switching) {
         if (hasAccountSession()) {
             const auto answer = QMessageBox::question(
                 this, QStringLiteral("切换服务器"),
@@ -974,25 +974,38 @@ void MainWindow::applyServerConfig(const QString &server)
                 return;
             }
         }
-        // 网络层可能还挂着旧服务器的节点身份，切服前一定要退掉
         clearAccountSession();
     }
 
-    ParsedServerConfig cfg;
-    cfg.server = server;
-    QString error;
-    if (!ServerConfig::saveLocalServerConfig(cfg, &error)) {
-        m_authPage->setHint(error, "error");
+    QPointer<MainWindow> self(this);
+    auto finish = [self, server] {
+        if (!self)
+            return;
+        ParsedServerConfig cfg;
+        cfg.server = server;
+        QString error;
+        if (!ServerConfig::saveLocalServerConfig(cfg, &error)) {
+            self->m_authPage->setHint(error, "error");
+            return;
+        }
+
+        self->m_settingsPage->setServerUrl(server);
+        self->m_manualLogin = false;
+        self->m_authPage->setBackVisible(false);
+        self->m_authPage->setServerState(true, ServerConfig::serverDisplay(server));
+        self->m_authPage->setHint(QStringLiteral("已连接 %1，请登录或注册")
+                                      .arg(ServerConfig::serverDisplay(server)),
+                                  "muted");
+        self->switchPage(kAuthIdx);
+        self->refresh();
+    };
+
+    if (switching && m_net) {
+        // 网络层可能还挂着旧服务器的节点身份：等 logout 真正跑完再落盘和刷新，
+        // 否则 refresh 会在这一拍读到旧的 Running 状态，界面闪一下
+        m_authPage->setHint(QStringLiteral("正在切换服务器…"), "muted");
+        m_net->logout(finish);
         return;
     }
-
-    m_settingsPage->setServerUrl(server);
-    m_manualLogin = false;
-    m_authPage->setBackVisible(false);
-    m_authPage->setServerState(true, ServerConfig::serverDisplay(server));
-    m_authPage->setHint(QStringLiteral("已连接 %1，请登录或注册")
-                            .arg(ServerConfig::serverDisplay(server)),
-                        "muted");
-    switchPage(kAuthIdx);
-    refresh();
+    finish();
 }

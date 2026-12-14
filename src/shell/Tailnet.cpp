@@ -26,6 +26,7 @@
 #include <QUrl>
 
 #include <functional>
+#include <memory>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -265,11 +266,43 @@ void Tailnet::shutdown()
     }
 }
 
-void Tailnet::logout()
+void Tailnet::logout(const std::function<void()> &onDone)
 {
-    // 切换服务器前清掉本机 tailscale 登录态，避免旧账号的节点身份被带到新服务器
-    if (!m_cli.isEmpty())
-        QProcess::startDetached(m_cli, cliArgs({QStringLiteral("logout")}));
+    // 切服前清掉本机 tailscale 登录态，避免旧账号的节点身份被带到新服务器。
+    // 用挂在 this 下的进程异步跑，结束（或 3 秒超时）后再回调，调用方据此再刷新状态。
+    if (m_cli.isEmpty()) {
+        if (onDone)
+            onDone();
+        return;
+    }
+
+    auto *proc = new QProcess(this);
+    proc->setProgram(m_cli);
+    proc->setArguments(cliArgs({QStringLiteral("logout")}));
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+
+    auto finished = std::make_shared<bool>(false);
+    auto finish = [proc, onDone, finished] {
+        if (*finished)
+            return;
+        *finished = true;
+        if (onDone)
+            onDone();
+        proc->deleteLater();
+    };
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [finish](int, QProcess::ExitStatus) { finish(); });
+    connect(proc, &QProcess::errorOccurred, this,
+            [finish](QProcess::ProcessError) { finish(); });
+
+    auto *timer = new QTimer(proc);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, proc, [proc] {
+        if (proc->state() != QProcess::NotRunning)
+            proc->kill();
+    });
+    timer->start(3000);
+    proc->start();
 }
 
 void Tailnet::requestRefresh()

@@ -7,7 +7,9 @@
 #include <functional>
 
 class DeviceIdentity;
+class QNetworkAccessManager;
 class QProcess;
+class QTimer;
 struct PeerDevice;
 
 // 被控端：由壳托管 Sunshine 进程，并把 Web 凭据写成账号登录时下发的配对口令
@@ -41,6 +43,9 @@ private:
     bool startHost(QString *detail);
     void stopHost();
     void restartHost();
+    // 有活跃串流时把重启挂起，空闲后自动重载信任链
+    void checkServerBusy();
+    void stopDeferredRestart();
     void stopSystemServiceAsync(std::function<void()> then);
     void pollPort(int attempt);
     void finishToggle(bool on, bool ok, const QString &error);
@@ -55,7 +60,10 @@ private:
     bool writeTrustState(const QVector<PeerDevice> &peers);
     QProcess *m_proc = nullptr;
     DeviceIdentity *m_identity = nullptr;
+    QNetworkAccessManager *m_localProbe = nullptr;
+    QTimer *m_deferTimer = nullptr;
     QString m_lastError;
     bool m_busy = false;
     bool m_portUp = false;
+    bool m_pendingRestart = false;
 };

@@ -61,8 +61,9 @@ public:
     void login(const QString &user, const QString &password);
     // 注册新账号成功后自动登录；账号已存在则提示直接登录。
     void registerAndLogin(const QString &user, const QString &password);
-    // 切换服务器前退出本机 tailscale 登录态（不清账号缓存，调用方负责清理）
-    void logout();
+    // 切换服务器前退出本机 tailscale 登录态（不清账号缓存，调用方负责清理）；
+    // 异步执行，进程结束或 3 秒超时后回调，便于调用方等它跑完再刷新状态
+    void logout(const std::function<void()> &onDone = {});
     // 退出程序时结束随包守护进程与探测进程，避免残留
     void shutdown();
 
