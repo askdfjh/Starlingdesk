@@ -215,12 +215,25 @@ bool SunshineHost::ensureCredentials(QString *detail)
             obj = doc.object();
     }
 
-    static const char kAlphabet[] =
-        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    QByteArray salt(16, '\0');
-    auto *rng = QRandomGenerator::system();
-    for (int i = 0; i < salt.size(); ++i)
-        salt[i] = kAlphabet[rng->bounded(int(sizeof(kAlphabet) - 1))];
+    // 口令没变就沿用旧 salt：每次重启都换盐会让状态文件无谓抖动，也会踢掉 Web 会话
+    const QString oldSalt = obj.value(QStringLiteral("salt")).toString();
+    const QString oldPass = obj.value(QStringLiteral("password")).toString();
+    QByteArray salt;
+    if (oldSalt.size() == 16 && !oldPass.isEmpty()) {
+        QByteArray old = QCryptographicHash::hash(pass.toUtf8() + oldSalt.toLatin1(),
+                                                  QCryptographicHash::Sha256);
+        std::reverse(old.begin(), old.end());
+        if (old.toHex().toUpper() == oldPass.toLatin1())
+            salt = oldSalt.toLatin1();
+    }
+    if (salt.isEmpty()) {
+        static const char kAlphabet[] =
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        salt = QByteArray(16, '\0');
+        auto *rng = QRandomGenerator::system();
+        for (int i = 0; i < salt.size(); ++i)
+            salt[i] = kAlphabet[rng->bounded(int(sizeof(kAlphabet) - 1))];
+    }
 
     // Sunshine 的 hex 输出按字节逆序（util::hex 默认 rev=false），这里必须同样反转
     QByteArray digest = QCryptographicHash::hash(
