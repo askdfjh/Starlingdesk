@@ -4,7 +4,10 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+        <!-- UIAccess：让被控端可跨 UIPI 注入输入、捕获安全桌面（UAC 管理员确认框）。
+             必须同时满足：签名证书被本机受信任根信任 + 安装在 Program Files 下，
+             由安装器导入证书并把程序放在 {autopf}\Starlingdesk。 -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="true"/>
       </requestedPrivileges>
     </security>
   </trustInfo>

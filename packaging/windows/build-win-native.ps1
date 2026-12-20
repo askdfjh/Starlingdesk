@@ -85,6 +85,14 @@ foreach ($d in 'libgcc_s_seh-1','libstdc++-6','libwinpthread-1') {
     Copy-Item (Join-Path $MingwDir "bin\$d.dll") $bundle -Force
 }
 
+# UIAccess：exe 必须带 Authenticode 签名，安装器会把这个自签证书装进系统受信任根
+$bundleExe = Join-Path $bundle "Starlingdesk.exe"
+$bundleCer = Join-Path $bundle "starlingdesk-codesign.cer"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "sign-win.ps1") `
+    -Exe $bundleExe -CertOut $bundleCer
+if ($LASTEXITCODE -ne 0) { throw "签名失败：UIAccess 要求签名后的 exe，未签名会被 Windows 拒绝启动" }
+
 Write-Host "编译完成：$exe" -ForegroundColor Green
-Write-Host "可分发小包：$bundle（壳 + 运行库，给 build-win.sh 的 RD_SHELL_EXE 用）" -ForegroundColor Green
+Write-Host "可分发小包：$bundle（壳 + 运行库 + 签名证书，给 build-win.sh 的 RD_SHELL_EXE 用）" -ForegroundColor Green
+Write-Host "注意：清单带 uiAccess=true，bundle 里的 exe 不能直接在非 Program Files 目录启动；请用安装包安装后运行" -ForegroundColor Yellow
 Write-Host "替换本机安装目录里的 exe 需要管理员权限：C:\Program Files\Starlingdesk\Starlingdesk.exe"

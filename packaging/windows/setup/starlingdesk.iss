@@ -10,7 +10,7 @@
 ;   dist\win\Starlingdesk\bin\sunshine\  bin\moonlight\
 
 #define MyAppName "Starlingdesk"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppExeName "Starlingdesk.exe"
 ; 仓库根目录（本文件在 packaging/windows/setup/ 下）
 #define ROOT "..\..\.."
@@ -77,10 +77,21 @@ Root: HKCR; Subkey: "starlingdesk\DefaultIcon"; ValueType: string; ValueName: ""
 Root: HKCR; Subkey: "starlingdesk\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Run]
+; UIAccess：把随包的自签代码签名证书装进本机受信任根与受信任发布者，
+; Windows 才会给带 uiAccess=true 的 Starlingdesk.exe 授予 UIAccess（操作 UAC 管理员确认框）
+Filename: "certutil.exe"; Parameters: "-addstore -f Root ""{app}\starlingdesk-codesign.cer"""; \
+    Flags: runhidden; StatusMsg: "安装 UIAccess 代码签名证书..."
+Filename: "certutil.exe"; Parameters: "-addstore -f TrustedPublisher ""{app}\starlingdesk-codesign.cer"""; \
+    Flags: runhidden
+; runasoriginaluser：必须以普通用户身份启动，走资源管理器/AppInfo 的 UIAccess 校验路径；
+; 以安装器的高权限直接拉起会绕过 AppInfo，拿不到 UIAccess
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; \
-    Flags: nowait postinstall skipifsilent
+    Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
+; 卸载时清掉本产品的自签证书（按 Subject 精确匹配，不碰其它证书）
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\TrustedPublisher -ErrorAction SilentlyContinue | Where-Object {{ $_.Subject -like '*Starlingdesk Code Signing*' }} | Remove-Item -Force -ErrorAction SilentlyContinue"""; \
+    Flags: runhidden; RunOnceId: "DelCodeSignCert"
 Filename: "{app}\bin\tailscaled.exe"; Parameters: "uninstall-system-daemon"; \
     Flags: runhidden; RunOnceId: "DelSvc"
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=Starlingdesk-Tailscaled"; \
@@ -263,4 +274,23 @@ begin
 
   // Sunshine Web 凭据不在这里写：口令由账号服务在登录时下发，
   // 壳启动被控端前用 `sunshine --creds` 写入，安装包内不含任何固定凭据。
+end;
+
+// 目录页校验：UIAccess 只对位于 Program Files 等管理员专属目录的已签名程序生效，
+// 装到其它目录时 Windows 不会授予 UIAccess（远程就点不了 UAC 管理员确认框）
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID = wpSelectDir then
+  begin
+    if Pos(Uppercase(ExpandConstant('{autopf}')), Uppercase(WizardDirValue)) <> 1 then
+    begin
+      if MsgBox('安装目录不在 ' + ExpandConstant('{autopf}') + ' 下。' + #13#10#13#10 +
+                'Windows 只对安装在 Program Files 等安全目录的已签名程序启用 UIAccess，' +
+                '装在其它目录时远程将无法捕获/点击 UAC 管理员权限确认框。' + #13#10#13#10 +
+                '仍要继续安装吗？',
+                mbConfirmation, MB_YESNO) = IDNO then
+        Result := False;
+    end;
+  end;
 end;

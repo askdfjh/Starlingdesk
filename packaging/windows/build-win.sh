@@ -103,6 +103,27 @@ mkdir -p "$OUT/platforms" "$OUT/styles" "$OUT/imageformats" "$OUT/tls" "$OUT/ico
          "$OUT/bin/sunshine" "$OUT/bin/moonlight"
 install -m755 "$EXE" "$OUT/Starlingdesk.exe"
 
+# UIAccess（远程操作 UAC 管理员确认框）：壳清单带 uiAccess=true，Windows 要求 exe 经过
+# Authenticode 签名且签名证书在本机受信任根里、程序装在 Program Files 下才会授予 UIAccess。
+# 证书在本机 .deps/signing 自签生成（不入库），公钥证书随包放进安装目录，由安装器导入系统根。
+log "签名（UIAccess）"
+SIGN_SCRIPT="$ROOT/packaging/windows/sign-win.ps1"
+if [ "${RD_SKIP_SIGN:-0}" = "1" ]; then
+    printf '\033[1;33m警告\033[0m RD_SKIP_SIGN=1：跳过签名；带 uiAccess 的 exe 未签名会被 Windows 拒绝启动\n'
+else
+    if command -v powershell.exe >/dev/null 2>&1; then
+        win_path() { cygpath -w "$1" 2>/dev/null || printf '%s' "$1"; }
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win_path "$SIGN_SCRIPT")" \
+            -Exe "$(win_path "$OUT/Starlingdesk.exe")" \
+            -CertOut "$(win_path "$OUT/starlingdesk-codesign.cer")" \
+            || { echo "签名失败：Windows 安装包需要签名后的 Starlingdesk.exe 以启用 UIAccess"; exit 1; }
+    else
+        printf '\033[1;31m错误\033[0m 未找到 powershell.exe，无法为 Starlingdesk.exe 签名（UIAccess 必需）。\n'
+        echo "       请在 Windows 上执行打包；若要产出不含 UIAccess 能力的包，设置 RD_SKIP_SIGN=1。"
+        exit 1
+    fi
+fi
+
 for dll in Qt6Core Qt6Gui Qt6Widgets Qt6Network; do
     install -m755 "$QT/bin/$dll.dll" "$OUT/"
 done

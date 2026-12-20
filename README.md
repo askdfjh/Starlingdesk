@@ -94,6 +94,8 @@
 - 交叉打包：`./packaging/windows/build-win.sh`
 - 在 Windows 本机构建壳：`packaging/windows/build-win-native.ps1`
 - 安装包：Inno Setup 编译 `packaging/windows/setup/starlingdesk.iss`
+- UIAccess（被控端远程操作 UAC 管理员确认框）：壳清单 `packaging/windows/app.manifest` 开启 `uiAccess="true"`；构建时 `packaging/windows/sign-win.ps1` 会在 `.deps/signing` 自动生成一张本机自签代码签名证书（私钥不入库）并给 `Starlingdesk.exe` 签名，公钥证书 `starlingdesk-codesign.cer` 随包分发。安装器把该证书写入本机「受信任的根证书颁发机构」与「受信任的发布者」，且 Windows 只对安装在 `Program Files` 下的已签名 UIAccess 程序生效（安装器会在选目录页拦截提示）；卸载时按证书主题清理。被控端 `sunshine.exe` 作为壳的子进程继承 UIAccess。
+- 安装后校验：`powershell -ExecutionPolicy Bypass -File packaging\windows\check-uiaaccess.ps1`（打印签名、证书存储、Starlingdesk/sunshine 进程的 UIAccess 与提权状态）。
 
 也可以用已编好的壳跳过交叉编译：
 

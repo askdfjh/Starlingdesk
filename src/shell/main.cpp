@@ -42,6 +42,31 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 
 namespace {
 
+#ifdef Q_OS_WIN
+// 诊断用：UIAccess 是否生效（UAC 管理员确认框需要它才能被远程捕获/点击）
+QString winTokenState(HANDLE process)
+{
+    if (!process)
+        return QStringLiteral("未知");
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token))
+        return QStringLiteral("未知");
+    DWORD uiAccess = 0;
+    DWORD elevation = 0;
+    DWORD size = 0;
+    const bool uiOk = GetTokenInformation(token, static_cast<TOKEN_INFORMATION_CLASS>(26),
+                                          &uiAccess, sizeof(uiAccess), &size);
+    const bool elOk = GetTokenInformation(token, static_cast<TOKEN_INFORMATION_CLASS>(20),
+                                          &elevation, sizeof(elevation), &size);
+    CloseHandle(token);
+    if (!uiOk)
+        return QStringLiteral("查询失败");
+    return QStringLiteral("UIAccess=%1 提权=%2")
+        .arg(uiAccess ? QStringLiteral("已启用") : QStringLiteral("未启用"),
+             elOk && elevation ? QStringLiteral("是") : QStringLiteral("否"));
+}
+#endif
+
 // 崩在窗口出现之前也能留下证据：日志写文件，同时打到 stderr
 void logToFile(QtMsgType type, const QMessageLogContext &, const QString &msg)
 {
@@ -133,6 +158,9 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName(QStringLiteral("Starlingdesk"));
     qInstallMessageHandler(logToFile);
     qInfo().noquote() << "启动 Starlingdesk" << QSysInfo::prettyProductName();
+#ifdef Q_OS_WIN
+    qInfo().noquote() << "进程权限状态:" << winTokenState(GetCurrentProcess());
+#endif
 
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);

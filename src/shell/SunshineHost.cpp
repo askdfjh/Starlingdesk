@@ -25,7 +25,41 @@
 
 #include <algorithm>
 
+#ifdef Q_OS_WIN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
+
 namespace {
+
+#ifdef Q_OS_WIN
+// 诊断用：被控端是否继承了壳的 UIAccess（UAC 管理员确认框需要它）
+QString childTokenState(qint64 pid)
+{
+    if (pid <= 0)
+        return QStringLiteral("未知");
+    HANDLE proc = OpenProcess(static_cast<DWORD>(0x1000) /* PROCESS_QUERY_LIMITED_INFORMATION */,
+                              FALSE, static_cast<DWORD>(pid));
+    if (!proc)
+        return QStringLiteral("无法打开进程");
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(proc, TOKEN_QUERY, &token)) {
+        CloseHandle(proc);
+        return QStringLiteral("未知");
+    }
+    DWORD uiAccess = 0;
+    DWORD size = 0;
+    const bool ok = GetTokenInformation(token, static_cast<TOKEN_INFORMATION_CLASS>(26),
+                                        &uiAccess, sizeof(uiAccess), &size);
+    CloseHandle(token);
+    CloseHandle(proc);
+    if (!ok)
+        return QStringLiteral("未知");
+    return uiAccess ? QStringLiteral("UIAccess=已启用") : QStringLiteral("UIAccess=未启用");
+}
+#endif
 
 // Sunshine Web 用户名；口令不用固定值，而是登录时下发的同账号共享配对口令
 const char *kUser = "starlingdesk";
@@ -552,6 +586,9 @@ bool SunshineHost::startHost(QString *detail)
         m_proc = nullptr;
         return false;
     }
+#ifdef Q_OS_WIN
+    qInfo().noquote() << "被控端进程权限状态:" << childTokenState(m_proc->processId());
+#endif
     return true;
 }
 
