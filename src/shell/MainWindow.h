@@ -2,6 +2,7 @@
 
 #include "Tailnet.h"
 
+#include <QPointer>
 #include <QString>
 #include <QVector>
 #include <QWidget>
@@ -12,10 +13,14 @@ class QEvent;
 class QFrame;
 class QLabel;
 class QNetworkAccessManager;
+class QProcess;
 class QPushButton;
 class QStackedWidget;
 class QSystemTrayIcon;
 class AuthPage;
+class ChatDrawer;
+class PeerChat;
+class StreamToolbar;
 class DeviceIdentity;
 class DevicesPage;
 class HostPage;
@@ -76,6 +81,10 @@ private:
     Tailnet *m_net = nullptr;
     DeviceIdentity *m_identity = nullptr;
     SunshineHost *m_host = nullptr;
+    PeerChat *m_chat = nullptr;
+    ChatDrawer *m_chatDrawer = nullptr;
+    StreamToolbar *m_streamToolbar = nullptr;
+    QPointer<QProcess> m_streamProc;
     QNetworkAccessManager *m_probe = nullptr;
     QNetworkAccessManager *m_health = nullptr;
     QSystemTrayIcon *m_tray = nullptr;
@@ -88,5 +97,6 @@ private:
     bool m_manualLogin = false;
     bool m_lastNetOk = false;
     bool m_awaitingPeer = false;
+    bool m_userStoppingStream = false;
     QString m_lastSignature;
 };

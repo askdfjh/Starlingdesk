@@ -1,10 +1,13 @@
 #include "MainWindow.h"
 
+#include "ChatDrawer.h"
 #include "DeviceIdentity.h"
 #include "Icons.h"
 #include "Pages.h"
+#include "PeerChat.h"
 #include "PlatformPermissions.h"
 #include "ServerConfig.h"
+#include "StreamToolbar.h"
 #include "SunshineHost.h"
 #include "Tailnet.h"
 #include "ThemeManager.h"
@@ -433,8 +436,46 @@ MainWindow::MainWindow(QWidget *parent)
             m_host->applyTrustedDevices(m_identity->peers());
     });
     connect(m_host, &SunshineHost::changed, this, &MainWindow::refresh);
-    // 托盘“退出”等非窗口关闭路径也要停掉被控端与随包网络层
+
+    // 同账号 P2P 聊天/文件互传服务 + 桌面靠边聊天抽屉 + 远控顶栏快捷条
+    m_chat = new PeerChat(this);
+    m_chatDrawer = new ChatDrawer(m_chat);
+    m_streamToolbar = new StreamToolbar;
+    connect(m_settingsPage, &SettingsPage::chatDrawerEnabledChanged, this, [this](bool on) {
+        if (m_chatDrawer)
+            m_chatDrawer->setEnabledByUser(on);
+    });
+    connect(m_settingsPage, &SettingsPage::hideDrawerInFullscreenChanged, this, [this](bool on) {
+        if (m_chatDrawer)
+            m_chatDrawer->setHideInFullscreenGame(on);
+    });
+    connect(m_streamToolbar, &StreamToolbar::toggleChatRequested, this, [this] {
+        if (m_chatDrawer)
+            m_chatDrawer->toggleExpanded();
+    });
+    connect(m_streamToolbar, &StreamToolbar::disconnectRequested, this, [this] {
+        if (m_streamProc && m_streamProc->state() != QProcess::NotRunning) {
+            m_userStoppingStream = true;
+            m_streamProc->terminate();
+            QTimer::singleShot(1500, this, [this] {
+                if (m_streamProc && m_streamProc->state() != QProcess::NotRunning)
+                    m_streamProc->kill();
+            });
+        }
+    });
+
+    // 托盘“退出”等非窗口关闭路径也要停掉被控端、聊天服务与随包网络层
     connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        if (m_streamToolbar) {
+            m_streamToolbar->detach();
+            m_streamToolbar->deleteLater();
+        }
+        if (m_chatDrawer) {
+            m_chatDrawer->hide();
+            m_chatDrawer->deleteLater();
+        }
+        if (m_chat)
+            m_chat->stop();
         if (m_host)
             m_host->shutdown();
         if (m_net)
@@ -607,6 +648,10 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_devices.clear();
         m_lastSignature.clear();
         m_navDevices->setBadge(QString());
+        if (m_chat)
+            m_chat->stop();
+        if (m_chatDrawer)
+            m_chatDrawer->setSessionActive(false);
         switchPage(kAuthIdx);
         return;
     }
@@ -624,6 +669,14 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 
     const bool running = st.backend == QStringLiteral("Running");
     m_devices = st.devices;
+    if (running && m_chat) {
+        m_chat->setSelfInfo(st.selfHost, st.selfIp);
+        m_chat->start();
+    }
+    if (m_chatDrawer) {
+        m_chatDrawer->setDevices(st.devices);
+        m_chatDrawer->setSessionActive(running);
+    }
     if (running && m_identity)
         m_identity->sync(); // 内部按 60 秒节流，顺带把新设备公钥同步到被控端
     if (signature != m_lastSignature) {
@@ -759,7 +812,7 @@ void MainWindow::launchStream(const QString &ip)
             break;
         }
     }
-    const QScreen *screen = (windowHandle() && windowHandle()->screen())
+    QScreen *screen = (windowHandle() && windowHandle()->screen())
         ? windowHandle()->screen()
         : QGuiApplication::primaryScreen();
     const StreamProfile prof = resolveStreamProfile(m_devicesPage->currentPreset(), targetDev, screen);
@@ -767,9 +820,12 @@ void MainWindow::launchStream(const QString &ip)
     const QString targetName = (targetDev && !targetDev->host.isEmpty()) ? targetDev->host : ip;
     m_devicesPage->setStatus(QStringLiteral("正在连接 %1（%2）…").arg(targetName, prof.summary));
     auto *proc = new QProcess(this);
+    m_streamProc = proc;
+    m_userStoppingStream = false;
     proc->setProgram(moonlight);
     // 便携模式：cwd 下有 portable.dat 时配置写到 cwd，绝不碰用户系统里的官方 Moonlight
     proc->setWorkingDirectory(m_identity->moonlightDir());
+    // 全屏改用 borderless（无边框全屏），保证远控顶栏快捷条与侧边聊天抽屉不被独占全屏遮挡
     QStringList args{QStringLiteral("stream"), ip, QStringLiteral("Desktop"),
                      QStringLiteral("--resolution"),
                      QStringLiteral("%1x%2").arg(prof.width).arg(prof.height),
@@ -777,7 +833,7 @@ void MainWindow::launchStream(const QString &ip)
                      QStringLiteral("--bitrate"), QString::number(prof.bitrateKbps),
                      QStringLiteral("--absolute-mouse"),
                      QStringLiteral("--display-mode"),
-                     m_devicesPage->isFullscreen() ? QStringLiteral("fullscreen")
+                     m_devicesPage->isFullscreen() ? QStringLiteral("borderless")
                                                    : QStringLiteral("windowed")};
     if (prof.fps > 60)
         args << QStringLiteral("--frame-pacing");
@@ -790,14 +846,33 @@ void MainWindow::launchStream(const QString &ip)
         if (output->size() > 8192)
             output->remove(0, output->size() - 4096);
     });
+    connect(proc, &QProcess::started, this, [this, proc, targetName, screen] {
+        if (m_chatDrawer)
+            m_chatDrawer->setActiveStreamPid(proc->processId());
+        if (m_streamToolbar)
+            m_streamToolbar->attachToStream(proc->processId(), targetName, screen);
+    });
     connect(proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart)
+        if (e == QProcess::FailedToStart) {
+            if (m_streamToolbar)
+                m_streamToolbar->detach();
+            if (m_chatDrawer)
+                m_chatDrawer->setActiveStreamPid(0);
             m_devicesPage->setStatus(QStringLiteral("串流组件启动失败"));
+        }
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, proc, output](int code, QProcess::ExitStatus) {
+            [this, proc, output](int code, QProcess::ExitStatus status) {
+        const bool userStopped = m_userStoppingStream;
+        m_userStoppingStream = false;
+        if (m_streamProc == proc)
+            m_streamProc = nullptr;
+        if (m_streamToolbar)
+            m_streamToolbar->detach();
+        if (m_chatDrawer)
+            m_chatDrawer->setActiveStreamPid(0);
         proc->deleteLater();
-        if (code == 0) {
+        if (userStopped || code == 0 || status == QProcess::CrashExit) {
             m_devicesPage->setStatus(QString());
             return;
         }
@@ -858,6 +933,11 @@ void MainWindow::setupTray()
         raise();
         activateWindow();
         ThemeManager::instance().applyToWindow(this);
+    });
+    QAction *chatAct = menu->addAction(QStringLiteral("侧边聊天与文件互传"));
+    connect(chatAct, &QAction::triggered, this, [this] {
+        if (m_chatDrawer)
+            m_chatDrawer->toggleExpanded();
     });
     QAction *settingsAct = menu->addAction(QStringLiteral("设置"));
     connect(settingsAct, &QAction::triggered, this, [this] {
