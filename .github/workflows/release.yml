@@ -1,0 +1,256 @@
+name: Build and Release Starlingdesk
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'selfuse-*'
+  workflow_dispatch:
+    inputs:
+      release_note:
+        description: '可选：手动触发说明'
+        required: false
+        default: 'Manual build verification'
+
+permissions:
+  contents: write
+
+jobs:
+  guard:
+    name: 公私仓库隔离校验
+    runs-on: ubuntu-latest
+    outputs:
+      is_private: ${{ steps.check.outputs.is_private }}
+      pkg_label: ${{ steps.check.outputs.pkg_label }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check public/private boundary
+        id: check
+        shell: bash
+        run: |
+          REPO="${GITHUB_REPOSITORY}"
+          REF_NAME="${GITHUB_REF_NAME}"
+          if [[ "$REPO" == */Starlingdesk ]]; then
+            if [[ -f "private/server-url.txt" || -d "server" ]]; then
+              echo "::error::公开仓库检测到 private/server-url.txt 或 server/ 目录，已中止构建！"
+              exit 1
+            fi
+            if [[ "$REF_NAME" == selfuse-* ]]; then
+              echo "::error::公开仓库禁止触发 selfuse-* 私有标签构建！"
+              exit 1
+            fi
+            echo "is_private=false" >> "$GITHUB_OUTPUT"
+            echo "pkg_label=无配置公开空包" >> "$GITHUB_OUTPUT"
+          else
+            if [[ ! -f "private/server-url.txt" ]]; then
+              echo "::error::私有仓库缺少 private/server-url.txt，已中止构建！"
+              exit 1
+            fi
+            echo "is_private=true" >> "$GITHUB_OUTPUT"
+            echo "pkg_label=私有预配置自用包" >> "$GITHUB_OUTPUT"
+          fi
+          VER="${REF_NAME#v}"
+          echo "version=${VER:-dev}" >> "$GITHUB_OUTPUT"
+
+  windows-installer:
+    name: Windows 安装包 (Qt 6.8.3 + Inno Setup)
+    needs: guard
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.8.3 (MinGW 64-bit) & MinGW 13.10
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_mingw'
+          tools: 'tools_mingw1310'
+          install-deps: 'false'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Ensure Ninja & Icon
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            python -m pip install --quiet ninja
+          }
+          magick packaging\icons\starlingdesk.png -define icon:auto-resize=256,128,64,48,32,24,16 packaging\windows\starlingdesk.ico
+
+      - name: Build Starlingdesk Shell (Windows Native)
+        shell: pwsh
+        run: |
+          $qtDir = $env:Qt6_DIR
+          if (-not $qtDir -or -not (Test-Path "$qtDir\bin\Qt6Core.dll")) {
+            $qtDir = (Get-ChildItem "$env:GITHUB_WORKSPACE\..\Qt\6.8.3\mingw_64" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          $mingwCandidates = @(
+            "$env:IQTA_TOOLS\mingw1310_64",
+            "$env:GITHUB_WORKSPACE\..\Qt\Tools\mingw1310_64",
+            "C:\Qt\Tools\mingw1310_64"
+          )
+          $mingwDir = $mingwCandidates | Where-Object { $_ -and (Test-Path "$_\bin\g++.exe") } | Select-Object -First 1
+          if (-not $mingwDir) { throw "未找到 mingw1310_64 工具链" }
+          Write-Host "QtDir=$qtDir"
+          Write-Host "MingwDir=$mingwDir"
+          "QT_DIR=$qtDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MINGW_DIR=$mingwDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          powershell -ExecutionPolicy Bypass -File packaging\windows\build-win-native.ps1 -QtDir "$qtDir" -MingwDir "$mingwDir"
+
+      - name: Build Tailscale / Tailscaled (Windows)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\win | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          Push-Location third_party\tailscale
+          go build -trimpath -ldflags "-s -w" -o ..\..\dist\win\tailscale.exe ./cmd/tailscale
+          go build -trimpath -ldflags "-s -w" -o ..\..\dist\win\tailscaled.exe ./cmd/tailscaled
+          Pop-Location
+
+      - name: Assemble Windows Payload & Build Inno Setup Installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = "dist\win\Starlingdesk"
+          if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+          New-Item -ItemType Directory -Force "$out\platforms","$out\styles","$out\imageformats","$out\iconengines","$out\tls","$out\bin\sunshine","$out\bin\moonlight" | Out-Null
+
+          # 1. Shell + MinGW Runtime + Qt6 DLL & Plugins
+          Copy-Item build\win-native\bundle\Starlingdesk.exe "$out\Starlingdesk.exe" -Force
+          foreach ($dll in 'libgcc_s_seh-1','libstdc++-6','libwinpthread-1') {
+            Copy-Item "build\win-native\bundle\$dll.dll" "$out\" -Force
+          }
+          foreach ($dll in 'Qt6Core','Qt6Gui','Qt6Widgets','Qt6Network') {
+            Copy-Item "$env:QT_DIR\bin\$dll.dll" "$out\" -Force
+          }
+          Copy-Item "$env:QT_DIR\plugins\platforms\qwindows.dll" "$out\platforms\" -Force
+          if (Test-Path "$env:QT_DIR\plugins\styles\qmodernwindowsstyle.dll") {
+            Copy-Item "$env:QT_DIR\plugins\styles\qmodernwindowsstyle.dll" "$out\styles\" -Force
+          }
+          Copy-Item "$env:QT_DIR\plugins\imageformats\*.dll" "$out\imageformats\" -Force
+          Copy-Item "$env:QT_DIR\plugins\iconengines\*.dll" "$out\iconengines\" -Force
+          Copy-Item "$env:QT_DIR\plugins\tls\*.dll" "$out\tls\" -Force
+          Copy-Item packaging\windows\starlingdesk.ico "$out\starlingdesk.ico" -Force
+
+          # 2. Network layer + Wintun
+          Copy-Item dist\win\tailscale.exe "$out\bin\" -Force
+          Copy-Item dist\win\tailscaled.exe "$out\bin\" -Force
+          $tmp = Join-Path $env:RUNNER_TEMP "sd-win-deps"
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "$tmp\wintun.zip"
+          Expand-Archive "$tmp\wintun.zip" -DestinationPath "$tmp\wintun" -Force
+          Copy-Item "$tmp\wintun\wintun\bin\amd64\wintun.dll" "$out\bin\wintun.dll" -Force
+
+          # 3. Sunshine & Moonlight Windows Portable
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "Starlingdesk-CI" }
+          $szRel = Invoke-RestMethod -Uri "https://api.github.com/repos/LizardByte/Sunshine/releases/latest" -Headers $headers
+          $szAsset = $szRel.assets | Where-Object { $_.name -match 'sunshine-windows-portable\.zip$' } | Select-Object -First 1
+          if (-not $szAsset) { throw "未找到 Sunshine Windows portable 压缩包" }
+          Invoke-WebRequest -Uri $szAsset.browser_download_url -OutFile "$tmp\sunshine.zip"
+          Expand-Archive "$tmp\sunshine.zip" -DestinationPath "$tmp\sz" -Force
+          $szRoot = if (Test-Path "$tmp\sz\Sunshine") { "$tmp\sz\Sunshine" } else { "$tmp\sz" }
+          Copy-Item "$szRoot\*" "$out\bin\sunshine\" -Recurse -Force
+
+          $mzRel = Invoke-RestMethod -Uri "https://api.github.com/repos/moonlight-stream/moonlight-qt/releases/latest" -Headers $headers
+          $mzAsset = $mzRel.assets | Where-Object { $_.name -match 'MoonlightPortable-x64.*\.zip$' } | Select-Object -First 1
+          if (-not $mzAsset) { throw "未找到 Moonlight Windows portable 压缩包" }
+          Invoke-WebRequest -Uri $mzAsset.browser_download_url -OutFile "$tmp\moonlight.zip"
+          Expand-Archive "$tmp\moonlight.zip" -DestinationPath "$out\bin\moonlight" -Force
+
+          # 4. Compile Inno Setup Installer
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc packaging\windows\setup\starlingdesk.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败" }
+          Get-Item dist\win\Starlingdesk-Setup.exe
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/win/Starlingdesk-Setup.exe
+
+  macos-dmg:
+    name: macOS 控制端 (.dmg)
+    needs: guard
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.8.3 (macOS)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'mac'
+          target: 'desktop'
+          arch: 'clang_64'
+
+      - name: Build & Package macOS App
+        shell: bash
+        run: |
+          brew install ninja
+          RD_ARGS=()
+          if [[ -f "private/server-url.txt" ]]; then
+            RD_ARGS+=(-DRD_LOGIN_SERVER="$(tr -d '[:space:]' < private/server-url.txt)")
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$Qt6_DIR" "${RD_ARGS[@]}"
+          cmake --build build --target starlingdesk -j "$(sysctl -n hw.ncpu)"
+          chmod +x packaging/macos/package.sh
+          MACDEPLOYQT="$Qt6_DIR/bin/macdeployqt" ./packaging/macos/package.sh build "${{ needs.guard.outputs.version }}"
+
+      - name: Upload macOS DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/*.dmg
+
+  publish-release:
+    name: 发布 GitHub Release
+    needs: [guard, windows-installer, macos-dmg]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          cd release-assets
+          if [[ "${{ needs.guard.outputs.is_private }}" == "true" ]]; then
+            SUMFILE="PRIVATE-SHA256SUMS.txt"
+          else
+            SUMFILE="PUBLIC-SHA256SUMS.txt"
+          fi
+          sha256sum * > "$SUMFILE"
+          cat "$SUMFILE"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Starlingdesk ${{ needs.guard.outputs.version }}（${{ needs.guard.outputs.pkg_label }}）"
+          generate_release_notes: true
+          files: release-assets/*
