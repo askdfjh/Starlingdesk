@@ -11,6 +11,7 @@ dist/
 
 # 本地状态
 *.log
+.workbuddy/
 
 # 生成的中间物
 packaging/windows/setup/payload.zip

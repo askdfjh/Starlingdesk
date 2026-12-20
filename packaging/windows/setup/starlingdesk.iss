@@ -277,17 +277,21 @@ begin
 end;
 
 // 目录页校验：UIAccess 只对位于 Program Files 等管理员专属目录的已签名程序生效，
-// 装到其它目录时 Windows 不会授予 UIAccess（远程就点不了 UAC 管理员确认框）
+// 装到其它目录时 Windows 不会授予 UIAccess（远程无法操作管理员窗口或非安全桌面 UAC 确认框）
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  PfPrefix, SelectedDir: string;
 begin
   Result := True;
   if CurPageID = wpSelectDir then
   begin
-    if Pos(Uppercase(ExpandConstant('{autopf}')), Uppercase(WizardDirValue)) <> 1 then
+    PfPrefix := AddBackslash(Uppercase(ExpandConstant('{autopf}')));
+    SelectedDir := AddBackslash(Uppercase(WizardDirValue));
+    if Pos(PfPrefix, SelectedDir) <> 1 then
     begin
       if MsgBox('安装目录不在 ' + ExpandConstant('{autopf}') + ' 下。' + #13#10#13#10 +
                 'Windows 只对安装在 Program Files 等安全目录的已签名程序启用 UIAccess，' +
-                '装在其它目录时远程将无法捕获/点击 UAC 管理员权限确认框。' + #13#10#13#10 +
+                '装在其它目录时远程将无法操作管理员窗口或非变暗模式下的 UAC 确认框。' + #13#10#13#10 +
                 '仍要继续安装吗？',
                 mbConfirmation, MB_YESNO) = IDNO then
         Result := False;
