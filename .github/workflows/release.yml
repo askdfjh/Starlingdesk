@@ -71,6 +71,7 @@ jobs:
           target: 'desktop'
           arch: 'win64_mingw'
           tools: 'tools_mingw1310'
+          dir: 'C:/Qt'
           install-deps: 'false'
 
       - name: Setup Go
@@ -89,17 +90,12 @@ jobs:
       - name: Build Starlingdesk Shell (Windows Native)
         shell: pwsh
         run: |
-          $qtDir = $env:Qt6_DIR
-          if (-not $qtDir -or -not (Test-Path "$qtDir\bin\Qt6Core.dll")) {
-            $qtDir = (Get-ChildItem "$env:GITHUB_WORKSPACE\..\Qt\6.8.3\mingw_64" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-          }
-          $mingwCandidates = @(
-            "$env:IQTA_TOOLS\mingw1310_64",
-            "$env:GITHUB_WORKSPACE\..\Qt\Tools\mingw1310_64",
-            "C:\Qt\Tools\mingw1310_64"
-          )
-          $mingwDir = $mingwCandidates | Where-Object { $_ -and (Test-Path "$_\bin\g++.exe") } | Select-Object -First 1
-          if (-not $mingwDir) { throw "未找到 mingw1310_64 工具链" }
+          $qtCore = Get-ChildItem -Path "C:\Qt" -Recurse -Filter "Qt6Core.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $qtCore) { throw "未在 C:\Qt 下找到 Qt6Core.dll" }
+          $qtDir = Split-Path (Split-Path $qtCore.FullName -Parent) -Parent
+          $gpp = Get-ChildItem -Path "C:\Qt\Tools" -Recurse -Filter "g++.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $gpp) { throw "未在 C:\Qt\Tools 下找到 g++.exe" }
+          $mingwDir = Split-Path (Split-Path $gpp.FullName -Parent) -Parent
           Write-Host "QtDir=$qtDir"
           Write-Host "MingwDir=$mingwDir"
           "QT_DIR=$qtDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -192,7 +188,7 @@ jobs:
   macos-dmg:
     name: macOS 控制端 (.dmg)
     needs: guard
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -204,19 +200,26 @@ jobs:
           host: 'mac'
           target: 'desktop'
           arch: 'clang_64'
+          dir: '/Users/runner/Qt'
 
       - name: Build & Package macOS App
         shell: bash
         run: |
           brew install ninja
+          MACDEPLOYQT_BIN="$(find /Users/runner/Qt -name macdeployqt -type f 2>/dev/null | head -n1)"
+          if [[ -z "$MACDEPLOYQT_BIN" ]]; then
+            echo "::error::未找到 macdeployqt"
+            exit 1
+          fi
+          QT_ROOT="$(cd "$(dirname "$MACDEPLOYQT_BIN")/.." && pwd)"
           RD_ARGS=()
           if [[ -f "private/server-url.txt" ]]; then
             RD_ARGS+=(-DRD_LOGIN_SERVER="$(tr -d '[:space:]' < private/server-url.txt)")
           fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$Qt6_DIR" "${RD_ARGS[@]}"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT" "${RD_ARGS[@]}"
           cmake --build build --target starlingdesk -j "$(sysctl -n hw.ncpu)"
           chmod +x packaging/macos/package.sh
-          MACDEPLOYQT="$Qt6_DIR/bin/macdeployqt" ./packaging/macos/package.sh build "${{ needs.guard.outputs.version }}"
+          MACDEPLOYQT="$MACDEPLOYQT_BIN" ./packaging/macos/package.sh build "${{ needs.guard.outputs.version }}"
 
       - name: Upload macOS DMG Artifact
         uses: actions/upload-artifact@v4
