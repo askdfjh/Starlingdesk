@@ -8,15 +8,19 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileOpenEvent>
 #include <QIcon>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QMutex>
+#include <QPointer>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QSystemTrayIcon>
 #include <QTextStream>
+#include <QTimer>
+#include <QUrl>
 
 #include <cstdio>
 
@@ -81,6 +85,46 @@ void logToFile(QtMsgType type, const QMessageLogContext &, const QString &msg)
     std::fflush(stderr);
 }
 
+// 捕获 macOS 双击 .starling 文件或点击 starlingdesk:// 链接触发的 QFileOpenEvent
+class StarlingApp final : public QApplication {
+public:
+    using QApplication::QApplication;
+
+    void bindMainWindow(MainWindow *w)
+    {
+        m_window = w;
+        if (!m_pendingTarget.isEmpty() && m_window) {
+            const QString target = m_pendingTarget;
+            m_pendingTarget.clear();
+            QTimer::singleShot(150, m_window, [w = m_window, target] {
+                if (w)
+                    w->handleOpenTarget(target);
+            });
+        }
+    }
+
+protected:
+    bool event(QEvent *e) override
+    {
+        if (e->type() == QEvent::FileOpen) {
+            auto *fe = static_cast<QFileOpenEvent *>(e);
+            const QString target = !fe->file().isEmpty() ? fe->file() : fe->url().toString();
+            if (!target.isEmpty()) {
+                if (m_window)
+                    m_window->handleOpenTarget(target);
+                else
+                    m_pendingTarget = target;
+                return true;
+            }
+        }
+        return QApplication::event(e);
+    }
+
+private:
+    QPointer<MainWindow> m_window;
+    QString m_pendingTarget;
+};
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -92,7 +136,17 @@ int main(int argc, char *argv[])
 
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
-    QApplication app(argc, argv);
+    StarlingApp app(argc, argv);
+
+    QString initialTarget;
+    const QStringList args = app.arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        const QString a = args.at(i).trimmed();
+        if (!a.isEmpty() && !a.startsWith(QLatin1Char('-'))) {
+            initialTarget = a;
+            break;
+        }
+    }
 
     // 单实例：托盘常驻时再次双击图标只唤醒已运行窗口，避免双开抢 Sunshine 和配置目录
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -110,7 +164,10 @@ int main(int argc, char *argv[])
         QLocalSocket sock;
         sock.connectToServer(ipcName);
         if (sock.waitForConnected(500)) {
-            sock.write("SHOW\n");
+            const QByteArray payload = initialTarget.isEmpty()
+                ? QByteArray("SHOW\n")
+                : QByteArray("OPEN ") + initialTarget.toUtf8() + "\n";
+            sock.write(payload);
             sock.waitForBytesWritten(500);
             sock.disconnectFromServer();
         }
@@ -135,6 +192,7 @@ int main(int argc, char *argv[])
                       << app.platformName() << "Qt" << qVersion();
 
     MainWindow window;
+    app.bindMainWindow(&window);
 
     QLocalServer ipcServer;
     ipcServer.setSocketOptions(QLocalServer::UserAccessOption);
@@ -143,12 +201,22 @@ int main(int argc, char *argv[])
         QObject::connect(&ipcServer, &QLocalServer::newConnection, &window,
                          [&ipcServer, &window] {
             while (QLocalSocket *c = ipcServer.nextPendingConnection()) {
-                c->readAll();
-                c->deleteLater();
+                QObject::connect(c, &QLocalSocket::readyRead, &window, [c, &window] {
+                    const QByteArray data = c->readAll();
+                    const QList<QByteArray> lines = data.split('\n');
+                    for (const QByteArray &rawLine : lines) {
+                        const QByteArray line = rawLine.trimmed();
+                        if (line.startsWith("OPEN ")) {
+                            window.handleOpenTarget(QString::fromUtf8(line.mid(5)));
+                        } else if (line == "SHOW") {
+                            window.showNormal();
+                            window.raise();
+                            window.activateWindow();
+                        }
+                    }
+                });
+                QObject::connect(c, &QLocalSocket::disconnected, c, &QObject::deleteLater);
             }
-            window.showNormal();
-            window.raise();
-            window.activateWindow();
         });
     } else {
         qWarning() << "单实例 IPC 监听失败:" << ipcServer.errorString();
@@ -156,6 +224,11 @@ int main(int argc, char *argv[])
 
     window.show();
     ThemeManager::instance().applyToWindow(&window);
+    if (!initialTarget.isEmpty()) {
+        QTimer::singleShot(150, &window, [&window, initialTarget] {
+            window.handleOpenTarget(initialTarget);
+        });
+    }
     qInfo() << "主窗口已显示";
     return app.exec();
 }

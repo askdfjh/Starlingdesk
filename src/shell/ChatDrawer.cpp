@@ -38,6 +38,9 @@
 #include <cstdlib>
 
 #ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <shellapi.h>
 #endif
@@ -88,7 +91,12 @@ ChatDrawer::ChatDrawer(PeerChat *chat, QWidget *parent)
     : QWidget(parent)
     , m_chat(chat)
 {
+#ifdef Q_OS_MACOS
+    // macOS 上 Qt::Tool 会在应用失焦（切到 Moonlight）时自动隐藏，改用无边框置顶窗保持可见
+    setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+#else
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+#endif
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAcceptDrops(true);
 
@@ -289,6 +297,9 @@ void ChatDrawer::setSessionActive(bool active)
         m_panel->setVisible(false);
         hide();
     } else if (m_userEnabled && !m_hiddenByGame) {
+        // Wayland 禁止普通窗口自定位贴边，避免把细条拉手摆到屏幕中央；用户可从托盘/顶栏按需展开
+        if (QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive))
+            return;
         updateGeometryForState();
         show();
     }

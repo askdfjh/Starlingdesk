@@ -383,6 +383,121 @@ bool decryptConfig(const QByteArray &raw, const QString &passphrase, ParsedServe
     return true;
 }
 
+QString extractShareToken(const QString &text)
+{
+    static const QRegularExpression re(
+        QStringLiteral(R"(starlingdesk://v1/[pe]_[A-Za-z0-9_-]{8,4096})"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = re.match(text);
+    return m.hasMatch() ? m.captured(0) : QString();
+}
+
+QString encodeShareToken(const ParsedServerConfig &cfg, const QString &passphrase, QString *error)
+{
+    const QByteArray plain = plainBytes(cfg);
+    if (passphrase.isEmpty()) {
+        if (error)
+            error->clear();
+        const QByteArray b64 = plain.toBase64(QByteArray::Base64UrlEncoding
+                                              | QByteArray::OmitTrailingEquals);
+        return QStringLiteral("starlingdesk://v1/p_") + QString::fromLatin1(b64);
+    }
+
+    const QByteArray salt = randomBytes(kSaltLen);
+    const QByteArray iv = randomBytes(kIvLen);
+    const QByteArray key = pbkdf2Sha256(passphrase.toUtf8(), salt, kIterations, kKeyLen);
+    const QByteArray cipher = applyKeystream(key.left(32), iv, plain);
+
+    QByteArray macInput(kEncHeader);
+    macInput += salt;
+    macInput += iv;
+    macInput += cipher;
+    const QByteArray tag = hmacSha256(key.mid(32, 32), macInput);
+
+    const QByteArray blob = salt + iv + cipher + tag;
+    if (error)
+        error->clear();
+    const QByteArray b64 = blob.toBase64(QByteArray::Base64UrlEncoding
+                                         | QByteArray::OmitTrailingEquals);
+    return QStringLiteral("starlingdesk://v1/e_") + QString::fromLatin1(b64);
+}
+
+bool inspectShareToken(const QString &text, QString *tokenOut, bool *encrypted, QString *error)
+{
+    const QString token = extractShareToken(text);
+    if (token.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("未找到有效的 Starlingdesk 分享口令");
+        return false;
+    }
+    const QString prefix = QStringLiteral("starlingdesk://v1/");
+    const QChar kind = token.mid(prefix.size(), 1).toLower().at(0);
+    if (kind != QLatin1Char('p') && kind != QLatin1Char('e')) {
+        if (error)
+            *error = QStringLiteral("分享口令格式不受支持");
+        return false;
+    }
+    if (tokenOut)
+        *tokenOut = token;
+    if (encrypted)
+        *encrypted = (kind == QLatin1Char('e'));
+    if (error)
+        error->clear();
+    return true;
+}
+
+bool decodeShareToken(const QString &token, const QString &passphrase, ParsedServerConfig *out,
+                      QString *error)
+{
+    auto fail = [error](const QString &msg) {
+        if (error)
+            *error = msg;
+        return false;
+    };
+    if (!out)
+        return fail(QStringLiteral("内部错误"));
+
+    QString clean;
+    bool encrypted = false;
+    QString err;
+    if (!inspectShareToken(token, &clean, &encrypted, &err))
+        return fail(err);
+
+    const QString prefix = QStringLiteral("starlingdesk://v1/");
+    const QByteArray payload = QByteArray::fromBase64(
+        clean.mid(prefix.size() + 2).toLatin1(), QByteArray::Base64UrlEncoding);
+    if (payload.isEmpty())
+        return fail(QStringLiteral("分享口令已损坏"));
+
+    if (!encrypted)
+        return parsePlainConfig(payload, out, error);
+
+    if (payload.size() < kSaltLen + kIvLen + 1 + kTagLen)
+        return fail(QStringLiteral("分享口令已损坏"));
+
+    const QByteArray salt = payload.left(kSaltLen);
+    const QByteArray iv = payload.mid(kSaltLen, kIvLen);
+    const QByteArray tag = payload.right(kTagLen);
+    const QByteArray cipher = payload.mid(kSaltLen + kIvLen,
+                                          payload.size() - kSaltLen - kIvLen - kTagLen);
+
+    const QByteArray key = pbkdf2Sha256(passphrase.toUtf8(), salt, kIterations, kKeyLen);
+    QByteArray macInput(kEncHeader);
+    macInput += salt;
+    macInput += iv;
+    macInput += cipher;
+    if (!constantTimeEquals(tag, hmacSha256(key.mid(32, 32), macInput)))
+        return fail(QStringLiteral("提取密码错误，或口令不完整"));
+
+    const QByteArray plain = applyKeystream(key.left(32), iv, cipher);
+    if (!parsePlainConfig(plain, out, &err))
+        return fail(err);
+    out->encrypted = true;
+    if (error)
+        error->clear();
+    return true;
+}
+
 bool saveLocalServerConfig(const ParsedServerConfig &cfg, QString *error)
 {
     auto fail = [error](const QString &msg) {
@@ -450,23 +565,28 @@ void importBundledServerConfig()
     if (QFileInfo::exists(target))
         return;
 
-    const QString source = QCoreApplication::applicationDirPath()
-        + QStringLiteral("/server.conf");
-    const QFileInfo info(source);
-    if (!info.isFile() || info.size() <= 0 || info.size() > kMaxConfigBytes)
-        return;
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates{
+        appDir + QStringLiteral("/server.conf"),
+        appDir + QStringLiteral("/starlingdesk.starling"),
+    };
+    for (const QString &source : candidates) {
+        const QFileInfo info(source);
+        if (!info.isFile() || info.size() <= 0 || info.size() > kMaxConfigBytes)
+            continue;
+        QFile file(source);
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray raw = file.readAll();
+        file.close();
 
-    QFile file(source);
-    if (!file.open(QIODevice::ReadOnly))
-        return;
-    const QByteArray raw = file.readAll();
-    file.close();
-
-    ParsedServerConfig cfg;
-    QString error;
-    if (!parsePlainConfig(raw, &cfg, &error))
-        return;
-    saveLocalServerConfig(cfg, &error);
+        ParsedServerConfig cfg;
+        QString error;
+        if (parsePlainConfig(raw, &cfg, &error)) {
+            saveLocalServerConfig(cfg, &error);
+            return;
+        }
+    }
 }
 
 } // namespace ServerConfig

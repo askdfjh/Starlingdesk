@@ -25,7 +25,8 @@ done
 
 rm -rf "$PKG"
 mkdir -p "$APP/bin" "$APP/lib" "$APP/assets" "$PKG/usr/bin" \
-         "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps" \
+         "$PKG/usr/share/applications" "$PKG/usr/share/mime/packages" \
+         "$PKG/usr/share/icons/hicolor/256x256/apps" \
          "$PKG/lib/systemd/system" "$PKG/DEBIAN"
 
 log "复制二进制与资源"
@@ -112,11 +113,23 @@ Name=Starlingdesk
 Name[zh_CN]=远程桌面
 Comment=远程控制另一台电脑
 Comment[zh_CN]=远程控制另一台电脑
-Exec=starlingdesk
+Exec=starlingdesk %u
 Icon=starlingdesk
 Terminal=false
 Categories=Network;RemoteAccess;
+MimeType=x-scheme-handler/starlingdesk;application/x-starlingdesk-config;
 DESK
+
+cat > "$PKG/usr/share/mime/packages/starlingdesk.xml" <<'MIME'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-starlingdesk-config">
+    <comment>Starlingdesk Server Configuration</comment>
+    <comment xml:lang="zh_CN">Starlingdesk 服务器配置</comment>
+    <glob pattern="*.starling"/>
+  </mime-type>
+</mime-info>
+MIME
 
 cat > "$PKG/usr/bin/starlingdesk" <<'LAUNCH'
 #!/bin/sh
@@ -268,8 +281,9 @@ if command -v systemctl >/dev/null 2>&1; then
         ufw allow 41642/udp >/dev/null 2>&1 || true
     fi
 fi
-# 覆盖升级后立即刷新图标/桌面项缓存，避免启动器继续显示旧图标
+# 覆盖升级后立即刷新图标/桌面项/MIME 缓存，避免启动器继续显示旧图标
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime 2>/dev/null || true
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications 2>/dev/null || true
 exit 0
 POST

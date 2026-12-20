@@ -35,6 +35,7 @@ class MainWindow : public QWidget {
 
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+    void handleOpenTarget(const QString &target);
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -58,7 +59,9 @@ private:
     // 服务器配置导入/切换
     void showConnectServerPage();
     void handleConfigFile(const QString &path);
+    void handleShareToken(const QString &text, bool autoConnect);
     void handleServerText(const QString &text);
+    void checkClipboardShareToken();
     void connectServer(const QString &rawUrl);
     bool hasAccountSession() const;
     void clearAccountSession();
@@ -99,4 +102,5 @@ private:
     bool m_awaitingPeer = false;
     bool m_userStoppingStream = false;
     QString m_lastSignature;
+    QString m_lastClipboardToken;
 };

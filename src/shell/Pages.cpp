@@ -88,9 +88,15 @@ DevicesPage::DevicesPage(QWidget *parent)
     m_preset->addItem(QStringLiteral("2K 60 · 20M"), QStringLiteral("1440"));
     m_preset->addItem(QStringLiteral("4K 60 · 40M"), QStringLiteral("4k"));
     m_preset->addItem(QStringLiteral("自动匹配"), QStringLiteral("auto"));
+#ifdef Q_OS_MACOS
+    m_preset->setToolTip(QStringLiteral(
+        "「自动匹配」会按当前屏幕分辨率、刷新率与网络延迟自动选择规格（低延迟直连支持 2K 165Hz 等高刷）\n"
+        "多屏串流中可按 Ctrl+Option+Shift+F1 / F2 随时切换被控端显示器"));
+#else
     m_preset->setToolTip(QStringLiteral(
         "「自动匹配」会按当前屏幕分辨率、刷新率与网络延迟自动选择规格（低延迟直连支持 2K 165Hz 等高刷）\n"
         "多屏串流中可按 Ctrl+Alt+Shift+F1 / F2 随时切换被控端显示器"));
+#endif
 
     auto *segWrap = new QFrame;
     segWrap->setObjectName(QStringLiteral("segWrap"));
@@ -355,6 +361,30 @@ HostPage::HostPage(QWidget *parent)
     encLbl->setText(platformEncoderLabel());
     root->addLayout(stats);
 
+#ifdef Q_OS_MACOS
+    m_switch->setChecked(false);
+    m_switch->setEnabled(false);
+    m_switch->setToolTip(QStringLiteral("macOS 端当前仅支持控制其他设备，暂不支持被控"));
+    m_serviceState->setText(QStringLiteral("仅控制端"));
+    ThemeManager::setTone(m_serviceState, "muted");
+
+    auto *macNotice = new QFrame;
+    macNotice->setObjectName(QStringLiteral("card"));
+    auto *mnLay = new QVBoxLayout(macNotice);
+    mnLay->setContentsMargins(14, 12, 14, 12);
+    mnLay->setSpacing(4);
+    auto *mnTitle = new QLabel(QStringLiteral("macOS 端当前为控制端模式"));
+    mnTitle->setObjectName(QStringLiteral("tag"));
+    auto *mnDesc = new QLabel(QStringLiteral(
+        "你可以直接远程控制同账号下的 Windows / Linux 设备，并使用侧边聊天、大文件互传与远控顶栏快捷条；"
+        "macOS 本机被控功能暂未开放。"));
+    mnDesc->setObjectName(QStringLiteral("dim"));
+    mnDesc->setWordWrap(true);
+    mnLay->addWidget(mnTitle);
+    mnLay->addWidget(mnDesc);
+    root->addWidget(macNotice);
+#endif
+
     // 显示与双屏设置卡片（驱动 Sunshine dd_* 双端同步与 output_name）
     auto *dispCard = new QFrame;
     dispCard->setObjectName(QStringLiteral("card"));
@@ -404,6 +434,9 @@ HostPage::HostPage(QWidget *parent)
     monHint->setObjectName(QStringLiteral("dim"));
     dcLay->addWidget(monHint);
 
+#ifdef Q_OS_MACOS
+    dispCard->setVisible(false);
+#endif
     root->addWidget(dispCard);
     refreshDisplays();
     connect(qApp, &QGuiApplication::screenAdded, this, [this](QScreen *) { refreshDisplays(); });
@@ -448,16 +481,30 @@ HostPage::HostPage(QWidget *parent)
 
 void HostPage::setHostRunning(bool on)
 {
+#ifdef Q_OS_MACOS
+    Q_UNUSED(on);
+    m_syncing = true;
+    m_switch->setChecked(false);
+    m_syncing = false;
+    m_serviceState->setText(QStringLiteral("仅控制端"));
+    ThemeManager::setTone(m_serviceState, "muted");
+#else
     m_syncing = true;
     m_switch->setChecked(on);
     m_syncing = false;
     m_serviceState->setText(on ? QStringLiteral("运行中") : QStringLiteral("已暂停"));
     ThemeManager::setTone(m_serviceState, on ? "online" : "muted");
+#endif
 }
 
 void HostPage::setSwitchEnabled(bool enabled)
 {
+#ifdef Q_OS_MACOS
+    Q_UNUSED(enabled);
+    m_switch->setEnabled(false);
+#else
     m_switch->setEnabled(enabled);
+#endif
 }
 
 void HostPage::setSelfIp(const QString &ip)
@@ -551,12 +598,17 @@ SettingsPage::SettingsPage(QWidget *parent)
 
     auto *serverBtns = new QHBoxLayout;
     serverBtns->setSpacing(6);
+    auto *shareBtn = new QPushButton(QStringLiteral("分享口令"));
+    shareBtn->setObjectName(QStringLiteral("primary"));
+    shareBtn->setToolTip(QStringLiteral("生成 starlingdesk:// 分享口令，对方复制后打开软件即可一键导入"));
     auto *exportBtn = new QPushButton(QStringLiteral("导出配置"));
+    exportBtn->setToolTip(QStringLiteral("导出 .starling 配置文件，对方双击即可导入"));
     auto *copyBtn = new QPushButton(QStringLiteral("复制地址"));
     auto *switchBtn = new QPushButton(QStringLiteral("切换服务器"));
-    for (auto *b : {exportBtn, copyBtn, switchBtn})
+    for (auto *b : {shareBtn, exportBtn, copyBtn, switchBtn})
         serverBtns->addWidget(b);
     serverBtns->addStretch(1);
+    connect(shareBtn, &QPushButton::clicked, this, &SettingsPage::shareToken);
     connect(exportBtn, &QPushButton::clicked, this, &SettingsPage::exportConfig);
     connect(copyBtn, &QPushButton::clicked, this, &SettingsPage::copyServerUrl);
     connect(switchBtn, &QPushButton::clicked, this, &SettingsPage::switchServerRequested);
@@ -667,6 +719,40 @@ void SettingsPage::copyServerUrl()
     QToolTip::showText(QCursor::pos(), QStringLiteral("已复制"), this);
 }
 
+void SettingsPage::shareToken()
+{
+    if (m_serverUrl.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("分享口令"),
+                                 QStringLiteral("尚未配置服务器"));
+        return;
+    }
+
+    bool ok = false;
+    const QString pass = QInputDialog::getText(
+        this, QStringLiteral("生成分享口令"),
+        QStringLiteral("提取密码（留空则免密直连；发给他人建议设 4–8 位提取码）"),
+        QLineEdit::Password, QString(), &ok);
+    if (!ok)
+        return;
+
+    ParsedServerConfig cfg;
+    cfg.server = m_serverUrl;
+    QString error;
+    const QString token = ServerConfig::encodeShareToken(cfg, pass, &error);
+    if (token.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("生成分享口令"),
+                             error.isEmpty() ? QStringLiteral("生成失败") : error);
+        return;
+    }
+
+    QApplication::clipboard()->setText(token);
+    QMessageBox::information(
+        this, QStringLiteral("分享口令已复制"),
+        pass.isEmpty()
+            ? QStringLiteral("已复制免密分享口令到剪贴板。\n\n直接发给对方，对方复制后打开 Starlingdesk 即可一键连接服务器。")
+            : QStringLiteral("已复制加密分享口令到剪贴板。\n\n发给对方并告知提取密码，对方复制后打开 Starlingdesk 即可一键导入。"));
+}
+
 void SettingsPage::exportConfig()
 {
     if (m_serverUrl.isEmpty()) {
@@ -688,12 +774,13 @@ void SettingsPage::exportConfig()
         desktop = QDir::homePath();
     QString path = QFileDialog::getSaveFileName(
         this, QStringLiteral("保存配置文件"),
-        QDir(desktop).absoluteFilePath(QStringLiteral("starlingdesk.conf")),
-        QStringLiteral("配置文件 (*.conf)"));
+        QDir(desktop).absoluteFilePath(QStringLiteral("starlingdesk.starling")),
+        QStringLiteral("Starlingdesk 配置 (*.starling *.conf)"));
     if (path.isEmpty())
         return;
-    if (!path.endsWith(QStringLiteral(".conf"), Qt::CaseInsensitive))
-        path += QStringLiteral(".conf");
+    if (!path.endsWith(QStringLiteral(".starling"), Qt::CaseInsensitive)
+        && !path.endsWith(QStringLiteral(".conf"), Qt::CaseInsensitive))
+        path += QStringLiteral(".starling");
 
     ParsedServerConfig cfg;
     cfg.server = m_serverUrl;
@@ -758,12 +845,13 @@ AuthPage::AuthPage(QWidget *parent)
     auto *dzLay = new QVBoxLayout(m_dropZone);
     dzLay->setContentsMargins(12, 12, 12, 12);
     dzLay->setSpacing(4);
-    auto *dzText = new QLabel(QStringLiteral("把 starlingdesk.conf 从微信拖到这里"));
+    auto *dzText = new QLabel(QStringLiteral("把 .starling / .conf 从微信拖到这里"));
     dzText->setAlignment(Qt::AlignCenter);
     dzText->setWordWrap(true);
-    auto *dzSub = new QLabel(QStringLiteral("也可以粘贴服务器地址"));
+    auto *dzSub = new QLabel(QStringLiteral("也支持直接粘贴 starlingdesk:// 分享口令或服务器地址"));
     dzSub->setObjectName(QStringLiteral("dim"));
     dzSub->setAlignment(Qt::AlignCenter);
+    dzSub->setWordWrap(true);
     QFont dzFont = dzSub->font();
     dzFont.setPixelSize(11);
     dzSub->setFont(dzFont);
@@ -771,7 +859,7 @@ AuthPage::AuthPage(QWidget *parent)
     dzLay->addWidget(dzSub);
 
     m_serverEdit = new QLineEdit;
-    m_serverEdit->setPlaceholderText(QStringLiteral("https://sd.example.com:8443"));
+    m_serverEdit->setPlaceholderText(QStringLiteral("https://sd.example.com:8443 或 starlingdesk://v1/..."));
 
     m_serverActions = new QWidget;
     auto *actLay = new QHBoxLayout(m_serverActions);
@@ -870,7 +958,11 @@ AuthPage::AuthPage(QWidget *parent)
     connect(pasteBtn, &QPushButton::clicked, this, [this] {
         const QString text = QApplication::clipboard()->text().trimmed();
         if (text.isEmpty()) {
-            setHint(QStringLiteral("剪贴板里没有地址"), "muted");
+            setHint(QStringLiteral("剪贴板里没有地址或口令"), "muted");
+            return;
+        }
+        if (!ServerConfig::extractShareToken(text).isEmpty()) {
+            emit serverTextDropped(text);
             return;
         }
         m_serverEdit->setText(text);
@@ -882,7 +974,7 @@ AuthPage::AuthPage(QWidget *parent)
             dir = QDir::homePath();
         const QString path = QFileDialog::getOpenFileName(
             this, QStringLiteral("选择服务器配置"), dir,
-            QStringLiteral("配置文件 (*.conf);;所有文件 (*)"));
+            QStringLiteral("Starlingdesk 配置 (*.starling *.conf);;所有文件 (*)"));
         if (!path.isEmpty())
             emit configFileDropped(path);
     });

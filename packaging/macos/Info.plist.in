@@ -33,5 +33,29 @@
     <string>Starlingdesk 需要屏幕录制权限以在允许被控时串流本机画面。</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Starlingdesk 需要本地网络权限以与局域网内的设备建立低延迟直连。</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.starlingdesk.protocol</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>starlingdesk</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Starlingdesk Config</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>starling</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

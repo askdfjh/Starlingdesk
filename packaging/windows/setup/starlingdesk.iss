@@ -32,6 +32,7 @@ WizardStyle=modern
 PrivilegesRequired=admin
 OutputDir={#ROOT}\dist\win
 OutputBaseFilename=Starlingdesk-Setup
+ChangesAssociations=yes
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\starlingdesk.ico
 
@@ -62,6 +63,18 @@ Name: "{app}\bin\sunshine\config"; Permissions: users-modify
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; \
     Tasks: desktopicon
+
+[Registry]
+; 双击 .starling 配置文件直接导入
+Root: HKCR; Subkey: ".starling"; ValueType: string; ValueName: ""; ValueData: "Starlingdesk.Config"; Flags: uninsdeletevalue
+Root: HKCR; Subkey: "Starlingdesk.Config"; ValueType: string; ValueName: ""; ValueData: "Starlingdesk 服务器配置"; Flags: uninsdeletekey
+Root: HKCR; Subkey: "Starlingdesk.Config\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\starlingdesk.ico"
+Root: HKCR; Subkey: "Starlingdesk.Config\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+; 点击 starlingdesk:// 分享口令链接直接唤起
+Root: HKCR; Subkey: "starlingdesk"; ValueType: string; ValueName: ""; ValueData: "URL:Starlingdesk Protocol"; Flags: uninsdeletekey
+Root: HKCR; Subkey: "starlingdesk"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCR; Subkey: "starlingdesk\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\starlingdesk.ico"
+Root: HKCR; Subkey: "starlingdesk\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; \
@@ -241,9 +254,10 @@ begin
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-App');
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Ports-TCP');
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name=Starlingdesk-Ports-UDP');
-  // Tailscaled 需要公网/局域网 UDP 打洞，保持全网放行；被控端与端口段仅允许 Starling 虚拟网段（100.64.0.0/10）
+  // Tailscaled 需要公网/局域网 UDP 打洞，保持全网放行；被控端、主程序互传与端口段仅允许 Starling 虚拟网段（100.64.0.0/10）
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Tailscaled dir=in action=allow program="' + Tailscaled + '" enable=yes profile=any');
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Sunshine dir=in action=allow program="' + Sunshine + '" remoteip=100.64.0.0/10 enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-App dir=in action=allow program="' + App + '\Starlingdesk.exe" remoteip=100.64.0.0/10 enable=yes profile=any');
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Ports-TCP dir=in action=allow protocol=TCP localport=47984-48010 remoteip=100.64.0.0/10 enable=yes profile=any');
   RunHidden('netsh.exe', 'advfirewall firewall add rule name=Starlingdesk-Ports-UDP dir=in action=allow protocol=UDP localport=47998-48010 remoteip=100.64.0.0/10 enable=yes profile=any');
 

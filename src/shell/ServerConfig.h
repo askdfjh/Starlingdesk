@@ -39,6 +39,15 @@ QByteArray encryptConfig(const ParsedServerConfig &cfg, const QString &passphras
 bool decryptConfig(const QByteArray &raw, const QString &passphrase, ParsedServerConfig *out,
                    QString *error);
 
+// 分享口令（starlingdesk://v1/p_... 明文 或 starlingdesk://v1/e_... 加密）
+// 支持从微信/QQ 整段聊天文字中自动提取口令
+QString extractShareToken(const QString &text);
+QString encodeShareToken(const ParsedServerConfig &cfg, const QString &passphrase,
+                         QString *error);
+bool inspectShareToken(const QString &text, QString *tokenOut, bool *encrypted, QString *error);
+bool decodeShareToken(const QString &token, const QString &passphrase, ParsedServerConfig *out,
+                      QString *error);
+
 // 以本用户读写权限（0600）写入本机配置目录
 bool saveLocalServerConfig(const ParsedServerConfig &cfg, QString *error);
 // 只读本机 server.conf，未配置或损坏时返回空串
@@ -48,7 +57,7 @@ QString localServerUrl();
 QString loadConfiguredServerUrl();
 bool isServerConfigured();
 
-// 首次启动兜底：可执行程序同目录的 server.conf 自动导入到本机配置目录
+// 首次启动兜底：可执行程序同目录的 server.conf / starlingdesk.starling 自动导入到本机配置目录
 void importBundledServerConfig();
 
 } // namespace ServerConfig

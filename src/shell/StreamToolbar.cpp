@@ -20,6 +20,9 @@
 #include <QVBoxLayout>
 
 #ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -78,8 +81,14 @@ void focusAndSendCtrlAltShift(qint64 pid, WORD vk)
 StreamToolbar::StreamToolbar(QWidget *parent)
     : QWidget(parent)
 {
+#ifdef Q_OS_MACOS
+    // macOS 上 Qt::Tool 会在 Moonlight 获得焦点时自动隐藏，去掉 Qt::Tool 以保持远控顶栏常显
+    setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                   | Qt::WindowDoesNotAcceptFocus);
+#else
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
                    | Qt::Tool | Qt::WindowDoesNotAcceptFocus);
+#endif
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
 
@@ -118,20 +127,25 @@ StreamToolbar::StreamToolbar(QWidget *parent)
         return b;
     };
 
+#ifdef Q_OS_MACOS
+    const QString modPrefix = QStringLiteral("Ctrl+Option+Shift");
+#else
+    const QString modPrefix = QStringLiteral("Ctrl+Alt+Shift");
+#endif
     auto *shotBtn = makeBtn(QStringLiteral("截图"),
                             QStringLiteral("截取当前远控画面并复制到剪贴板、保存到下载目录"));
     auto *mon1Btn = makeBtn(QStringLiteral("屏1"),
-                            QStringLiteral("切换被控端显示器 1（快捷键：Ctrl+Alt+Shift+F1）"));
+                            QStringLiteral("切换被控端显示器 1（快捷键：%1+F1）").arg(modPrefix));
     auto *mon2Btn = makeBtn(QStringLiteral("屏2"),
-                            QStringLiteral("切换被控端显示器 2（快捷键：Ctrl+Alt+Shift+F2）"));
+                            QStringLiteral("切换被控端显示器 2（快捷键：%1+F2）").arg(modPrefix));
     auto *fullBtn = makeBtn(QStringLiteral("全屏"),
-                            QStringLiteral("切换全屏 / 窗口模式（快捷键：Ctrl+Alt+Shift+X）"));
+                            QStringLiteral("切换全屏 / 窗口模式（快捷键：%1+X）").arg(modPrefix));
     auto *statBtn = makeBtn(QStringLiteral("性能"),
-                            QStringLiteral("开关帧率与延迟统计浮层（快捷键：Ctrl+Alt+Shift+S）"));
+                            QStringLiteral("开关帧率与延迟统计浮层（快捷键：%1+S）").arg(modPrefix));
     auto *chatBtn = makeBtn(QStringLiteral("聊天"),
                             QStringLiteral("拉出 / 收起侧边聊天与文件互传抽屉"));
     auto *quitBtn = makeBtn(QStringLiteral("退出远控"),
-                            QStringLiteral("直接结束本次远程控制（快捷键：Ctrl+Alt+Shift+Q）"), true);
+                            QStringLiteral("直接结束本次远程控制（快捷键：%1+Q）").arg(modPrefix), true);
 
     m_toast = new QLabel;
     m_toast->setVisible(false);
@@ -211,7 +225,12 @@ void StreamToolbar::updatePosition()
     QScreen *scr = m_screen ? m_screen.data() : QGuiApplication::primaryScreen();
     if (!scr)
         return;
+#ifdef Q_OS_MACOS
+    // macOS 避开顶部菜单栏与刘海区域，防止拉手被遮挡
+    const QRect geom = scr->availableGeometry();
+#else
     const QRect geom = scr->geometry();
+#endif
     const int x = geom.left() + (geom.width() - width()) / 2;
     const int y = geom.top();
     move(x, y);
@@ -247,8 +266,15 @@ void StreamToolbar::takeScreenshot()
         const QPixmap pm = scr->grabWindow(0);
         show();
         raise();
-        if (pm.isNull())
+        if (pm.isNull()) {
+            m_toast->setText(QStringLiteral("当前桌面环境不支持直接截屏"));
+            ThemeManager::setTone(m_toast, "error");
+            m_toast->setVisible(true);
+            adjustSize();
+            updatePosition();
+            m_toastTimer->start();
             return;
+        }
 
         QGuiApplication::clipboard()->setPixmap(pm);
 
@@ -285,8 +311,18 @@ void StreamToolbar::sendRemoteShortcut(int winVk)
 #ifdef Q_OS_WIN
     focusAndSendCtrlAltShift(m_streamPid, WORD(winVk));
 #else
-    Q_UNUSED(winVk);
-    m_toast->setText(QStringLiteral("请使用 Ctrl+Alt+Shift 组合键"));
+    QString keyName;
+    if (winVk == 0x70) keyName = QStringLiteral("F1");
+    else if (winVk == 0x71) keyName = QStringLiteral("F2");
+    else if (winVk >= 'A' && winVk <= 'Z') keyName = QString(QChar(winVk));
+#ifdef Q_OS_MACOS
+    const QString modPrefix = QStringLiteral("Ctrl+Option+Shift");
+#else
+    const QString modPrefix = QStringLiteral("Ctrl+Alt+Shift");
+#endif
+    m_toast->setText(keyName.isEmpty()
+                         ? QStringLiteral("请按 %1 组合键").arg(modPrefix)
+                         : QStringLiteral("请按 %1+%2").arg(modPrefix, keyName));
     ThemeManager::setTone(m_toast, "muted");
     m_toast->setVisible(true);
     adjustSize();

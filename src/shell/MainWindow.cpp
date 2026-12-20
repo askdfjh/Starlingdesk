@@ -15,6 +15,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QEvent>
@@ -502,6 +503,10 @@ MainWindow::MainWindow(QWidget *parent)
 
     setupTray();
     setupShortcuts();
+#ifdef Q_OS_MACOS
+    syncHostUi(false, false);
+    m_sideHostSwitch->setToolTip(QStringLiteral("macOS 端当前仅支持控制其他设备，暂不支持被控"));
+#endif
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {
         updateNavIcons();
     });
@@ -509,6 +514,7 @@ MainWindow::MainWindow(QWidget *parent)
     switchPage(kAuthIdx);
 
     QTimer::singleShot(0, this, &MainWindow::refresh);
+    QTimer::singleShot(350, this, &MainWindow::checkClipboardShareToken);
     auto *timer = new QTimer(this);
     timer->setInterval(4000);
     connect(timer, &QTimer::timeout, this, &MainWindow::refresh);
@@ -589,6 +595,20 @@ void MainWindow::setupShortcuts()
 
 void MainWindow::syncHostUi(bool on, bool enabled)
 {
+#ifdef Q_OS_MACOS
+    Q_UNUSED(on);
+    Q_UNUSED(enabled);
+    m_toggling = true;
+    m_sideHostSwitch->setEnabled(false);
+    m_sideHostSwitch->setChecked(false);
+    m_hostPage->setSwitchEnabled(false);
+    m_hostPage->setHostRunning(false);
+    if (m_trayAllow) {
+        m_trayAllow->setEnabled(false);
+        m_trayAllow->setChecked(false);
+    }
+    m_toggling = false;
+#else
     m_toggling = true;
     m_sideHostSwitch->setEnabled(enabled);
     m_sideHostSwitch->setChecked(on);
@@ -599,6 +619,7 @@ void MainWindow::syncHostUi(bool on, bool enabled)
         m_trayAllow->setChecked(on);
     }
     m_toggling = false;
+#endif
 }
 
 void MainWindow::refresh()
@@ -617,11 +638,17 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
 {
     m_lastNetOk = st.ok;
     if (PlatformPermissions::needsSystemPermissionCheck()) {
+        m_hostPage->refreshPermissions(st.ok);
+#ifndef Q_OS_MACOS
         const auto ps = PlatformPermissions::query();
         const bool missing = !ps.screenRecording || !ps.accessibility;
         m_devicesPage->setMissingPermissions(missing);
-        m_hostPage->refreshPermissions(st.ok);
         m_navHost->setDotVisible(missing);
+#else
+        // macOS 当前仅作为控制端，不需要为了被控端权限在设备页持续弹窗提醒
+        m_devicesPage->setMissingPermissions(false);
+        m_navHost->setDotVisible(false);
+#endif
     }
 
     if (!st.ok) {
@@ -695,6 +722,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_navDevices->setBadge(online > 0 ? QString::number(online) : QString());
     }
 
+#ifndef Q_OS_MACOS
     const bool hostOn = m_host->running();
     if (!m_host->busy() && m_sideHostSwitch->isChecked() != hostOn)
         syncHostUi(hostOn, true);
@@ -703,6 +731,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         syncHostUi(true, true);
         onAllowToggled(true);
     }
+#endif
 }
 
 void MainWindow::connectTo(const QString &ip)
@@ -888,6 +917,12 @@ void MainWindow::launchStream(const QString &ip)
 
 void MainWindow::onAllowToggled(bool on)
 {
+#ifdef Q_OS_MACOS
+    Q_UNUSED(on);
+    syncHostUi(false, false);
+    m_devicesPage->setStatus(QStringLiteral("macOS 端当前仅支持控制其他设备，暂不支持被控"));
+    return;
+#else
     if (m_toggling)
         return;
     m_hostAuto = true;
@@ -900,6 +935,7 @@ void MainWindow::onAllowToggled(bool on)
     syncHostUi(on, false);
     m_devicesPage->setStatus(on ? QStringLiteral("正在启动被控…") : QStringLiteral("正在停止被控…"));
     m_host->setEnabled(on);
+#endif
 }
 
 void MainWindow::setupTray()
@@ -947,10 +983,17 @@ void MainWindow::setupTray()
         switchPage(kSettingsIdx);
         ThemeManager::instance().applyToWindow(this);
     });
+#ifdef Q_OS_MACOS
+    m_trayAllow = menu->addAction(QStringLiteral("允许被控（macOS 暂不支持）"));
+    m_trayAllow->setCheckable(true);
+    m_trayAllow->setChecked(false);
+    m_trayAllow->setEnabled(false);
+#else
     m_trayAllow = menu->addAction(QStringLiteral("允许被控"));
     m_trayAllow->setCheckable(true);
     m_trayAllow->setChecked(m_sideHostSwitch->isChecked());
     connect(m_trayAllow, &QAction::triggered, this, &MainWindow::onAllowToggled);
+#endif
     QAction *quitAct = menu->addAction(QStringLiteral("退出 Starlingdesk"));
     connect(quitAct, &QAction::triggered, this, [this] {
         m_quitting = true;
@@ -993,10 +1036,16 @@ void MainWindow::closeEvent(QCloseEvent *e)
 
 bool MainWindow::event(QEvent *e)
 {
-    if (e->type() == QEvent::WindowActivate && PlatformPermissions::needsSystemPermissionCheck()) {
-        const auto st = PlatformPermissions::query();
-        m_devicesPage->setMissingPermissions(!st.screenRecording || !st.accessibility);
-        m_hostPage->refreshPermissions(m_lastNetOk);
+    if (e->type() == QEvent::WindowActivate) {
+        if (PlatformPermissions::needsSystemPermissionCheck()) {
+            m_hostPage->refreshPermissions(m_lastNetOk);
+#ifndef Q_OS_MACOS
+            const auto st = PlatformPermissions::query();
+            m_devicesPage->setMissingPermissions(!st.screenRecording || !st.accessibility);
+#endif
+        }
+        if (!ServerConfig::isServerConfigured() || m_pages->currentIndex() == kAuthIdx)
+            QTimer::singleShot(120, this, &MainWindow::checkClipboardShareToken);
     }
     return QWidget::event(e);
 }
@@ -1051,11 +1100,125 @@ void MainWindow::handleConfigFile(const QString &path)
     switchPage(kAuthIdx);
 }
 
+void MainWindow::handleOpenTarget(const QString &target)
+{
+    const QString trimmed = target.trimmed();
+    if (trimmed.isEmpty())
+        return;
+
+    showNormal();
+    raise();
+    activateWindow();
+    ThemeManager::instance().applyToWindow(this);
+
+    if (!ServerConfig::extractShareToken(trimmed).isEmpty()) {
+        handleShareToken(trimmed, true);
+        return;
+    }
+
+    const QUrl url(trimmed);
+    if (url.isLocalFile()) {
+        handleConfigFile(url.toLocalFile());
+        return;
+    }
+
+    const QFileInfo info(trimmed);
+    if (info.isFile()) {
+        handleConfigFile(info.absoluteFilePath());
+        return;
+    }
+
+    handleServerText(trimmed);
+}
+
+void MainWindow::handleShareToken(const QString &text, bool autoConnect)
+{
+    QString token;
+    bool encrypted = false;
+    QString error;
+    if (!ServerConfig::inspectShareToken(text, &token, &encrypted, &error)) {
+        m_authPage->setHint(error, "error");
+        return;
+    }
+
+    ParsedServerConfig cfg;
+    if (encrypted) {
+        bool ok = false;
+        const QString pass = QInputDialog::getText(
+            this, QStringLiteral("导入分享口令"), QStringLiteral("请输入分享口令的提取密码"),
+            QLineEdit::Password, QString(), &ok);
+        if (!ok)
+            return;
+        if (!ServerConfig::decodeShareToken(token, pass, &cfg, &error)) {
+            m_authPage->setHint(error, "error");
+            switchPage(kAuthIdx);
+            return;
+        }
+    } else if (!ServerConfig::decodeShareToken(token, QString(), &cfg, &error)) {
+        m_authPage->setHint(error, "error");
+        switchPage(kAuthIdx);
+        return;
+    }
+
+    m_manualLogin = true;
+    m_authPage->setBackVisible(ServerConfig::isServerConfigured());
+    m_authPage->setServerState(false, QString());
+    m_authPage->setServerAddress(cfg.server);
+    m_authPage->setHint(QStringLiteral("已解析分享口令：%1，正在连接…")
+                            .arg(ServerConfig::serverDisplay(cfg.server)),
+                        "muted");
+    switchPage(kAuthIdx);
+    if (autoConnect)
+        connectServer(cfg.server);
+}
+
+void MainWindow::checkClipboardShareToken()
+{
+    const QClipboard *cb = QApplication::clipboard();
+    if (!cb)
+        return;
+    const QString token = ServerConfig::extractShareToken(cb->text());
+    if (token.isEmpty() || token == m_lastClipboardToken)
+        return;
+
+    bool encrypted = false;
+    if (!ServerConfig::inspectShareToken(token, nullptr, &encrypted, nullptr))
+        return;
+
+    QString serverHint;
+    if (!encrypted) {
+        ParsedServerConfig cfg;
+        if (ServerConfig::decodeShareToken(token, QString(), &cfg, nullptr)) {
+            if (cfg.server == ServerConfig::loadConfiguredServerUrl()
+                && ServerConfig::isServerConfigured()) {
+                m_lastClipboardToken = token;
+                return;
+            }
+            serverHint = ServerConfig::serverDisplay(cfg.server);
+        }
+    }
+
+    m_lastClipboardToken = token;
+    const QString msg = encrypted
+        ? QStringLiteral("检测到剪贴板中的加密 Starlingdesk 分享口令，是否一键导入并连接服务器？")
+        : QStringLiteral("检测到剪贴板中的 Starlingdesk 分享口令（%1），是否一键连接？")
+              .arg(serverHint.isEmpty() ? QStringLiteral("服务器配置") : serverHint);
+    if (QMessageBox::question(this, QStringLiteral("导入分享口令"), msg,
+                              QMessageBox::Yes | QMessageBox::No,
+                              QMessageBox::Yes) == QMessageBox::Yes) {
+        handleShareToken(token, true);
+    }
+}
+
 void MainWindow::handleServerText(const QString &text)
 {
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty())
         return;
+    if (!ServerConfig::extractShareToken(trimmed).isEmpty()) {
+        handleShareToken(trimmed, false);
+        return;
+    }
     const QFileInfo info(trimmed);
     if (info.isFile()) {
         handleConfigFile(info.absoluteFilePath());
@@ -1072,6 +1235,10 @@ void MainWindow::handleServerText(const QString &text)
 
 void MainWindow::connectServer(const QString &rawUrl)
 {
+    if (!ServerConfig::extractShareToken(rawUrl).isEmpty()) {
+        handleShareToken(rawUrl, true);
+        return;
+    }
     QString error;
     const QString server = ServerConfig::normalizeServerUrl(rawUrl, &error);
     if (server.isEmpty()) {
