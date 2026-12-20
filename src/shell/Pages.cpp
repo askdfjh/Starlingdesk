@@ -14,6 +14,8 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QFileDialog>
 #include <QFont>
 #include <QFontDatabase>
@@ -85,6 +87,10 @@ DevicesPage::DevicesPage(QWidget *parent)
     m_preset->addItem(QStringLiteral("1080p 60 · 8M"), QStringLiteral("1080"));
     m_preset->addItem(QStringLiteral("2K 60 · 20M"), QStringLiteral("1440"));
     m_preset->addItem(QStringLiteral("4K 60 · 40M"), QStringLiteral("4k"));
+    m_preset->addItem(QStringLiteral("自动匹配"), QStringLiteral("auto"));
+    m_preset->setToolTip(QStringLiteral(
+        "「自动匹配」会按当前屏幕分辨率、刷新率与网络延迟自动选择规格（低延迟直连支持 2K 165Hz 等高刷）\n"
+        "多屏串流中可按 Ctrl+Alt+Shift+F1 / F2 随时切换被控端显示器"));
 
     auto *segWrap = new QFrame;
     segWrap->setObjectName(QStringLiteral("segWrap"));
@@ -130,12 +136,12 @@ DevicesPage::DevicesPage(QWidget *parent)
     m_permStrip->setVisible(false);
     root->addWidget(m_permStrip);
 
-    // 读取画质与窗口偏好
+    // 读取画质与窗口偏好（默认 1080p 60Hz）
     {
         QSettings ui;
-        const QString preset = ui.value(QStringLiteral("stream/preset"), QStringLiteral("1440")).toString();
+        const QString preset = ui.value(QStringLiteral("stream/preset"), QStringLiteral("1080")).toString();
         const int idx = m_preset->findData(preset);
-        m_preset->setCurrentIndex(idx < 0 ? 1 : idx);
+        m_preset->setCurrentIndex(idx < 0 ? 0 : idx);
         m_fullscreen = ui.value(QStringLiteral("stream/fullscreen"), true).toBool();
         setDisplayMode(m_fullscreen);
     }
@@ -349,6 +355,60 @@ HostPage::HostPage(QWidget *parent)
     encLbl->setText(platformEncoderLabel());
     root->addLayout(stats);
 
+    // 显示与双屏设置卡片（驱动 Sunshine dd_* 双端同步与 output_name）
+    auto *dispCard = new QFrame;
+    dispCard->setObjectName(QStringLiteral("card"));
+    auto *dcLay = new QVBoxLayout(dispCard);
+    dcLay->setContentsMargins(14, 12, 14, 12);
+    dcLay->setSpacing(10);
+
+    auto *dcTitle = new QLabel(QStringLiteral("显示与多屏"));
+    dcTitle->setObjectName(QStringLiteral("tag"));
+    dcLay->addWidget(dcTitle);
+
+    auto *syncRow = new QHBoxLayout;
+    syncRow->setSpacing(8);
+    auto *syncTxt = new QVBoxLayout;
+    syncTxt->setSpacing(2);
+    syncTxt->addWidget(new QLabel(QStringLiteral("双端自动同步分辨率与帧率")));
+    auto *syncSub = new QLabel(QStringLiteral("连接时自动切换本机分辨率和刷新率（支持 2K 165Hz 等原生模式），断开自动恢复"));
+    syncSub->setObjectName(QStringLiteral("dim"));
+    syncSub->setWordWrap(true);
+    syncTxt->addWidget(syncSub);
+    syncRow->addLayout(syncTxt, 1);
+    m_autoMatchDisplay = new ToggleSwitch;
+    m_autoMatchDisplay->setChecked(QSettings().value(QStringLiteral("host/autoMatchDisplay"), true).toBool());
+    connect(m_autoMatchDisplay, &QAbstractButton::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("host/autoMatchDisplay"), on);
+        emit hostDisplayConfigChanged();
+    });
+    syncRow->addWidget(m_autoMatchDisplay);
+    dcLay->addLayout(syncRow);
+
+    auto *monRow = new QHBoxLayout;
+    monRow->setSpacing(8);
+    monRow->addWidget(new QLabel(QStringLiteral("默认采集显示器")));
+    monRow->addStretch(1);
+    m_displayCombo = new QComboBox;
+    m_displayCombo->setMinimumWidth(220);
+    connect(m_displayCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (m_syncingDisplays)
+            return;
+        QSettings().setValue(QStringLiteral("host/outputName"), m_displayCombo->currentData().toString());
+        emit hostDisplayConfigChanged();
+    });
+    monRow->addWidget(m_displayCombo);
+    dcLay->addLayout(monRow);
+
+    auto *monHint = new QLabel(QStringLiteral("提示：双屏串流中可按 Ctrl + Alt + Shift + F1 / F2 随时切换画面"));
+    monHint->setObjectName(QStringLiteral("dim"));
+    dcLay->addWidget(monHint);
+
+    root->addWidget(dispCard);
+    refreshDisplays();
+    connect(qApp, &QGuiApplication::screenAdded, this, [this](QScreen *) { refreshDisplays(); });
+    connect(qApp, &QGuiApplication::screenRemoved, this, [this](QScreen *) { refreshDisplays(); });
+
     // macOS 权限卡片（Linux/Windows 不显示）
     m_permCard = new QFrame;
     m_permCard->setObjectName(QStringLiteral("card"));
@@ -403,6 +463,40 @@ void HostPage::setSwitchEnabled(bool enabled)
 void HostPage::setSelfIp(const QString &ip)
 {
     m_selfIp->setText(ip.isEmpty() ? QStringLiteral("—") : ip);
+}
+
+void HostPage::refreshDisplays()
+{
+    if (!m_displayCombo)
+        return;
+    m_syncingDisplays = true;
+    const QString saved = QSettings().value(QStringLiteral("host/outputName")).toString();
+    m_displayCombo->clear();
+    m_displayCombo->addItem(QStringLiteral("跟随主屏（自动）"), QString());
+
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    const QScreen *primary = QGuiApplication::primaryScreen();
+    int index = 1;
+    for (QScreen *s : screens) {
+        const int w = qRound(s->size().width() * s->devicePixelRatio());
+        const int h = qRound(s->size().height() * s->devicePixelRatio());
+        const int hz = qRound(s->refreshRate());
+        QString label = QStringLiteral("显示器 %1 · %2×%3").arg(index).arg(w).arg(h);
+        if (hz > 0)
+            label += QStringLiteral(" @ %1Hz").arg(hz);
+        if (s == primary)
+            label += QStringLiteral("（主屏）");
+        m_displayCombo->addItem(label, s->name());
+        ++index;
+    }
+
+    int found = m_displayCombo->findData(saved);
+    if (found < 0 && !saved.isEmpty()) {
+        m_displayCombo->addItem(QStringLiteral("已保存：%1").arg(saved), saved);
+        found = m_displayCombo->count() - 1;
+    }
+    m_displayCombo->setCurrentIndex(found < 0 ? 0 : found);
+    m_syncingDisplays = false;
 }
 
 void HostPage::refreshPermissions(bool networkReady)

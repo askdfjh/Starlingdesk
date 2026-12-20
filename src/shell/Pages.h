@@ -59,14 +59,18 @@ public:
     void setSwitchEnabled(bool enabled);
     void setSelfIp(const QString &ip);
     void refreshPermissions(bool networkReady);
+    void refreshDisplays();
 
 signals:
     void allowToggled(bool on);
+    void hostDisplayConfigChanged();
 
 private:
     ToggleSwitch *m_switch = nullptr;
     QLabel *m_serviceState = nullptr;
     QLabel *m_selfIp = nullptr;
+    ToggleSwitch *m_autoMatchDisplay = nullptr;
+    QComboBox *m_displayCombo = nullptr;
     QFrame *m_permCard = nullptr;
     QLabel *m_screenState = nullptr;
     QLabel *m_accessState = nullptr;
@@ -75,6 +79,7 @@ private:
     QPushButton *m_accessBtn = nullptr;
     QPushButton *m_netBtn = nullptr;
     bool m_syncing = false;
+    bool m_syncingDisplays = false;
 };
 
 // ---------- 3. 设置页 ----------

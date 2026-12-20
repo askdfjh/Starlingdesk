@@ -30,6 +30,8 @@ public:
     void setEnabled(bool on);
     // 同账号设备表变化后更新 named_devices；运行中会重启一次使其生效
     void applyTrustedDevices(const QVector<PeerDevice> &peers);
+    // 被控端显示与多屏设置变化后写入 sunshine.conf；运行中按空闲重载，不踢断活跃串流
+    void applyDisplayConfig();
     // 退出程序时同步结束被控端，确保不残留进程
     void shutdown();
     QString lastError() const { return m_lastError; }

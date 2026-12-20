@@ -17,6 +17,7 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QTimer>
@@ -102,6 +103,34 @@ QJsonObject canonicalRoot(QJsonObject root)
     }
     root.insert(QStringLiteral("named_devices"), devices);
     return root;
+}
+
+void upsertConfLine(QStringList &lines, const QString &key, const QString &value)
+{
+    for (QString &line : lines) {
+        const QString t = line.trimmed();
+        if (t.startsWith(key + QLatin1Char('=')) || t.startsWith(key + QStringLiteral(" ="))) {
+            line = key + QStringLiteral(" = ") + value;
+            return;
+        }
+    }
+    lines.append(key + QStringLiteral(" = ") + value);
+}
+
+void applyDisplaySettingsToConf(QStringList &lines)
+{
+    const QSettings settings;
+    const bool autoMatch = settings.value(QStringLiteral("host/autoMatchDisplay"), true).toBool();
+    const QString outputName = settings.value(QStringLiteral("host/outputName")).toString().trimmed();
+
+    upsertConfLine(lines, QStringLiteral("output_name"), outputName);
+    upsertConfLine(lines, QStringLiteral("dd_configuration_option"),
+                   autoMatch ? QStringLiteral("verify_only") : QStringLiteral("disabled"));
+    upsertConfLine(lines, QStringLiteral("dd_resolution_option"),
+                   autoMatch ? QStringLiteral("auto") : QStringLiteral("disabled"));
+    upsertConfLine(lines, QStringLiteral("dd_refresh_rate_option"),
+                   autoMatch ? QStringLiteral("auto") : QStringLiteral("disabled"));
+    upsertConfLine(lines, QStringLiteral("dd_config_revert_on_disconnect"), QStringLiteral("true"));
 }
 
 } // namespace
@@ -207,22 +236,13 @@ bool SunshineHost::ensureCredentials(QString *detail)
         for (const QString &line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
             lines.append(line);
     }
-    auto upsert = [&lines](const QString &key, const QString &value) {
-        for (QString &line : lines) {
-            const QString t = line.trimmed();
-            if (t.startsWith(key + QLatin1Char('=')) || t.startsWith(key + QStringLiteral(" ="))) {
-                line = key + QStringLiteral(" = ") + value;
-                return;
-            }
-        }
-        lines.append(key + QStringLiteral(" = ") + value);
-    };
-    upsert(QStringLiteral("file_state"), statePath());
-    upsert(QStringLiteral("credentials_file"), statePath());
-    upsert(QStringLiteral("pkey"), configuredHostKey());
-    upsert(QStringLiteral("cert"), configuredHostCert());
-    upsert(QStringLiteral("file_apps"), dir.filePath(QStringLiteral("apps.json")));
-    upsert(QStringLiteral("log_path"), dir.filePath(QStringLiteral("sunshine.log")));
+    upsertConfLine(lines, QStringLiteral("file_state"), statePath());
+    upsertConfLine(lines, QStringLiteral("credentials_file"), statePath());
+    upsertConfLine(lines, QStringLiteral("pkey"), configuredHostKey());
+    upsertConfLine(lines, QStringLiteral("cert"), configuredHostCert());
+    upsertConfLine(lines, QStringLiteral("file_apps"), dir.filePath(QStringLiteral("apps.json")));
+    upsertConfLine(lines, QStringLiteral("log_path"), dir.filePath(QStringLiteral("sunshine.log")));
+    applyDisplaySettingsToConf(lines);
 
     QFile confOut(conf);
     if (!confOut.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
@@ -342,6 +362,36 @@ void SunshineHost::applyTrustedDevices(const QVector<PeerDevice> &peers)
     }
     // 名单变了但可能正有人在串流：本轮先探测，忙就挂到空闲再重载
     checkServerBusy();
+}
+
+void SunshineHost::applyDisplayConfig()
+{
+    QDir().mkpath(configDir());
+    const QString conf = configPath();
+    QByteArray oldData;
+    QStringList lines;
+    QFile existingConf(conf);
+    if (existingConf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        oldData = existingConf.readAll();
+        const QString text = QString::fromUtf8(oldData);
+        for (const QString &line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+            lines.append(line);
+    }
+    applyDisplaySettingsToConf(lines);
+    const QByteArray newData = lines.join(QLatin1Char('\n')).toUtf8() + '\n';
+    if (newData == oldData)
+        return;
+
+    QFile confOut(conf);
+    if (!confOut.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        qWarning().noquote() << "写入被控端显示配置失败:" << conf;
+        return;
+    }
+    confOut.write(newData);
+    confOut.close();
+
+    if (running() && !m_busy)
+        checkServerBusy();
 }
 
 void SunshineHost::checkServerBusy()

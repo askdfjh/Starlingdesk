@@ -19,6 +19,7 @@
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QInputDialog>
@@ -34,6 +35,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QSettings>
 #include <QShortcut>
 #include <QSharedPointer>
@@ -47,6 +49,10 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QWindow>
+
+#include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -54,6 +60,107 @@ constexpr int kDevicesIdx = 0;
 constexpr int kHostIdx = 1;
 constexpr int kSettingsIdx = 2;
 constexpr int kAuthIdx = 3;
+
+struct StreamProfile {
+    int width = 1920;
+    int height = 1080;
+    int fps = 60;
+    int bitrateKbps = 8000;
+    QString summary;
+};
+
+int evenDim(double v)
+{
+    const int n = std::max(640, int(std::lround(v)));
+    return n & ~1;
+}
+
+QSize fitWithin(int srcW, int srcH, int maxW, int maxH)
+{
+    if (srcW <= 0 || srcH <= 0)
+        return {1920, 1080};
+    const double scale = std::min({1.0, double(maxW) / srcW, double(maxH) / srcH});
+    return {evenDim(srcW * scale), evenDim(srcH * scale)};
+}
+
+int estimateBitrateKbps(int w, int h, int fps, int minKbps, int maxKbps)
+{
+    // 以 1080p60 ≈ 10Mbps 为基准，高刷按亚线性系数放大（帧间差异小，不需要严格线性翻倍）
+    const double areaRatio = (double(w) * double(h)) / (1920.0 * 1080.0);
+    const double fpsRatio = std::pow(double(fps) / 60.0, 0.85);
+    const int raw = int(std::lround(10000.0 * areaRatio * fpsRatio));
+    const int rounded = ((raw + 1000) / 2000) * 2000; // 取 2M 步进，显示更整洁
+    return std::clamp(rounded, minKbps, maxKbps);
+}
+
+StreamProfile resolveStreamProfile(const QString &preset, const Device *dev, const QScreen *screen)
+{
+    if (preset == QStringLiteral("1080")) {
+        return {1920, 1080, 60, 8000, QStringLiteral("1080p · 60Hz · 8M")};
+    }
+    if (preset == QStringLiteral("1440")) {
+        return {2560, 1440, 60, 20000, QStringLiteral("2K · 60Hz · 20M")};
+    }
+    if (preset == QStringLiteral("4k")) {
+        return {3840, 2160, 60, 40000, QStringLiteral("4K · 60Hz · 40M")};
+    }
+
+    // 自动匹配：按当前所在屏幕物理分辨率/刷新率 + 网络路径（直连/中继与延迟）综合计算
+    int nativeW = 1920;
+    int nativeH = 1080;
+    int nativeHz = 60;
+    if (screen) {
+        const qreal dpr = screen->devicePixelRatio();
+        nativeW = evenDim(screen->size().width() * dpr);
+        nativeH = evenDim(screen->size().height() * dpr);
+        const int hz = int(std::lround(screen->refreshRate()));
+        if (hz >= 30)
+            nativeHz = std::clamp(hz, 30, 240);
+    }
+
+    const bool direct = dev ? dev->direct : true;
+    const int latency = dev ? dev->latency : -1;
+
+    QSize target;
+    int fps = 60;
+    int bitrate = 10000;
+    QString netTag;
+
+    if (!direct) {
+        // DERP 中继：优先保流畅
+        target = fitWithin(nativeW, nativeH, 1920, 1200);
+        fps = (latency > 120) ? 30 : std::min(nativeHz, 60);
+        bitrate = (latency > 120) ? 6000 : 8000;
+        netTag = latency >= 0 ? QStringLiteral("中继 %1ms").arg(latency) : QStringLiteral("中继");
+    } else if (latency >= 0 && latency <= 15) {
+        // 局域网 / 同城极低延迟直连：放开原生分辨率（最高 4K）与原生高刷（最高 240Hz，如 2K 165Hz）
+        target = fitWithin(nativeW, nativeH, 3840, 2400);
+        fps = std::min(nativeHz, 240);
+        bitrate = estimateBitrateKbps(target.width(), target.height(), fps, 10000, 80000);
+        netTag = QStringLiteral("直连 %1ms").arg(latency);
+    } else if (latency < 0 || latency <= 50) {
+        // 普通跨网直连：最高 2K，低延迟可到 120Hz，避免打满家宽上行
+        target = fitWithin(nativeW, nativeH, 2560, 1600);
+        const int fpsCap = (latency >= 0 && latency <= 30) ? 120 : 60;
+        fps = std::min(nativeHz, fpsCap);
+        bitrate = estimateBitrateKbps(target.width(), target.height(), fps, 10000, 35000);
+        netTag = latency >= 0 ? QStringLiteral("直连 %1ms").arg(latency) : QStringLiteral("直连");
+    } else {
+        // 高延迟直连：收敛到 1080p 60Hz 保稳
+        target = fitWithin(nativeW, nativeH, 1920, 1200);
+        fps = std::min(nativeHz, 60);
+        bitrate = 10000;
+        netTag = QStringLiteral("直连 %1ms").arg(latency);
+    }
+
+    const QString summary = QStringLiteral("自动 %1×%2 · %3Hz · %4M · %5")
+                                .arg(target.width())
+                                .arg(target.height())
+                                .arg(fps)
+                                .arg(bitrate / 1000)
+                                .arg(netTag);
+    return {target.width(), target.height(), fps, bitrate, summary};
+}
 
 } // namespace
 
@@ -259,6 +366,10 @@ MainWindow::MainWindow(QWidget *parent)
         switchPage(kHostIdx);
     });
     connect(m_hostPage, &HostPage::allowToggled, this, &MainWindow::onAllowToggled);
+    connect(m_hostPage, &HostPage::hostDisplayConfigChanged, this, [this] {
+        if (m_host)
+            m_host->applyDisplayConfig();
+    });
     connect(m_sideHostSwitch, &QAbstractButton::toggled, this, &MainWindow::onAllowToggled);
 
     connect(m_authPage, &AuthPage::loginRequested, this, [this](const QString &u, const QString &p) {
@@ -641,29 +752,36 @@ void MainWindow::launchStream(const QString &ip)
         return;
     }
 
-    const QString preset = m_devicesPage->currentPreset();
-    QString resolution = QStringLiteral("--1440");
-    QString bitrate = QStringLiteral("20000");
-    if (preset == QStringLiteral("1080")) {
-        resolution = QStringLiteral("--1080");
-        bitrate = QStringLiteral("8000");
-    } else if (preset == QStringLiteral("4k")) {
-        resolution = QStringLiteral("--4K");
-        bitrate = QStringLiteral("40000");
+    const Device *targetDev = nullptr;
+    for (const Device &d : m_devices) {
+        if (d.ip == ip) {
+            targetDev = &d;
+            break;
+        }
     }
+    const QScreen *screen = (windowHandle() && windowHandle()->screen())
+        ? windowHandle()->screen()
+        : QGuiApplication::primaryScreen();
+    const StreamProfile prof = resolveStreamProfile(m_devicesPage->currentPreset(), targetDev, screen);
 
-    m_devicesPage->setStatus(QStringLiteral("正在连接 %1 …").arg(ip));
+    const QString targetName = (targetDev && !targetDev->host.isEmpty()) ? targetDev->host : ip;
+    m_devicesPage->setStatus(QStringLiteral("正在连接 %1（%2）…").arg(targetName, prof.summary));
     auto *proc = new QProcess(this);
     proc->setProgram(moonlight);
     // 便携模式：cwd 下有 portable.dat 时配置写到 cwd，绝不碰用户系统里的官方 Moonlight
     proc->setWorkingDirectory(m_identity->moonlightDir());
-    proc->setArguments({QStringLiteral("stream"), ip, QStringLiteral("Desktop"), resolution,
-                        QStringLiteral("--fps"), QStringLiteral("60"),
-                        QStringLiteral("--bitrate"), bitrate,
-                        QStringLiteral("--absolute-mouse"),
-                        QStringLiteral("--display-mode"),
-                        m_devicesPage->isFullscreen() ? QStringLiteral("fullscreen")
-                                                      : QStringLiteral("windowed")});
+    QStringList args{QStringLiteral("stream"), ip, QStringLiteral("Desktop"),
+                     QStringLiteral("--resolution"),
+                     QStringLiteral("%1x%2").arg(prof.width).arg(prof.height),
+                     QStringLiteral("--fps"), QString::number(prof.fps),
+                     QStringLiteral("--bitrate"), QString::number(prof.bitrateKbps),
+                     QStringLiteral("--absolute-mouse"),
+                     QStringLiteral("--display-mode"),
+                     m_devicesPage->isFullscreen() ? QStringLiteral("fullscreen")
+                                                   : QStringLiteral("windowed")};
+    if (prof.fps > 60)
+        args << QStringLiteral("--frame-pacing");
+    proc->setArguments(args);
     proc->setProcessChannelMode(QProcess::MergedChannels);
 
     auto output = QSharedPointer<QByteArray>::create();
