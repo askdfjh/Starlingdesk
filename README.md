@@ -94,7 +94,7 @@
 - 交叉打包：`./packaging/windows/build-win.sh`
 - 在 Windows 本机构建壳：`packaging/windows/build-win-native.ps1`
 - 安装包：Inno Setup 编译 `packaging/windows/setup/starlingdesk.iss`
-- UIAccess（被控端跨 UIPI 操作管理员窗口与非安全桌面 UAC）：壳清单 `packaging/windows/app.manifest` 开启 `uiAccess="true"`；构建时 `packaging/windows/sign-win.ps1` 会在 `.deps/signing` 自动生成一张本机自签代码签名证书（私钥不入库）并给 `Starlingdesk.exe` 签名，公钥证书 `starlingdesk-codesign.cer` 随包分发。安装器把该证书写入本机「受信任的根证书颁发机构」与「受信任的发布者」，且 Windows 只对安装在 `Program Files` 下的已签名 UIAccess 程序生效（安装器会在选目录页拦截提示）；卸载时按证书主题清理。被控端 `sunshine.exe` 作为壳的子进程继承 UIAccess。注：Windows 默认「变暗」的安全桌面（Secure Desktop）UAC 仍受系统隔离限制，如需远程点击 UAC 弹窗，请在被控端「更改用户账户控制设置」中选择「不降低桌面亮度」一档（或改用 SYSTEM 服务模式运行 Sunshine）。
+- UIAccess（被控端跨 UIPI 操作管理员窗口与非安全桌面 UAC）：壳清单 `packaging/windows/app.manifest` 开启 `uiAccess="true"`；构建时 `packaging/windows/sign-win.ps1` 会在 `.deps/signing` 自动生成一张本机自签代码签名证书（私钥不入库）并给 `Starlingdesk.exe` 签名，公钥证书 `starlingdesk-codesign.cer` 随包分发。安装器把该证书写入本机「受信任的根证书颁发机构」与「受信任的发布者」，且 Windows 只对安装在 `Program Files` 下的已签名 UIAccess 程序生效（安装器会在选目录页拦截提示）；卸载时按证书主题清理。TokenUIAccess 不会随子进程继承，所以被控端 `sunshine.exe` 也由 `packaging/windows/apply-uiaaccess.ps1` 用 `mt.exe` 重写内嵌清单为 `uiAccess="true"` 并签名（需要 Windows SDK 的 `mt.exe`），壳再通过 `ShellExecuteEx` 启动它，经 AppInfo 校验后单独授予 UIAccess；启动失败时会退回普通子进程保证串流可用（日志记录 `被控端进程权限状态`）。注：Windows 默认「变暗」的安全桌面（Secure Desktop）UAC 仍受系统隔离限制，如需远程点击 UAC 弹窗，请在被控端「更改用户账户控制设置」中选择「不降低桌面亮度」一档（或改用 SYSTEM 服务模式运行 Sunshine）。
 - 安装后校验：`powershell -ExecutionPolicy Bypass -File packaging\windows\check-uiaaccess.ps1`（打印签名、证书存储、Starlingdesk/sunshine 进程的 UIAccess 与提权状态）。
 
 也可以用已编好的壳跳过交叉编译：

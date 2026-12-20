@@ -86,6 +86,32 @@ if (-not (Test-Path -LiteralPath $CerPath)) {
     Export-Certificate -Cert $cert -FilePath $CerPath | Out-Null
 }
 
+# Some upstream exes ship with a stale IMAGE_DIRECTORY_ENTRY_SECURITY entry pointing
+# past EOF (e.g. Sunshine 2026.914: rva 0x14c8a4b8 in a 70MB file). SignTool then fails
+# with 0x800700C1 ("not a valid Win32 application"), so clear the directory entry first.
+function Reset-PeCertificateDirectory([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 0x100 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return }
+    $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+    if ($peOff -le 0 -or $peOff + 24 -ge $bytes.Length) { return }
+    if ($bytes[$peOff] -ne 0x50 -or $bytes[$peOff + 1] -ne 0x45) { return }
+    $optOff = $peOff + 24
+    $magic = [BitConverter]::ToUInt16($bytes, $optOff)
+    if ($magic -ne 0x10B -and $magic -ne 0x20B) { return }
+    $ddOff = if ($magic -eq 0x20B) { $optOff + 112 } else { $optOff + 96 }
+    $secOff = $ddOff + 4 * 8
+    if ($secOff + 8 -gt $bytes.Length) { return }
+    $rva = [BitConverter]::ToUInt32($bytes, $secOff)
+    $dirSize = [BitConverter]::ToUInt32($bytes, $secOff + 4)
+    if ($rva -eq 0 -and $dirSize -eq 0) { return }
+    [BitConverter]::GetBytes([uint32]0).CopyTo($bytes, $secOff)
+    [BitConverter]::GetBytes([uint32]0).CopyTo($bytes, $secOff + 4)
+    [IO.File]::WriteAllBytes($Path, $bytes)
+    Write-Host "Cleared stale PE certificate directory in $Path (was offset 0x$($rva.ToString('X')), size $dirSize)"
+}
+
+Reset-PeCertificateDirectory -Path $Exe
+
 $sig = Set-AuthenticodeSignature -FilePath $Exe -Certificate $cert -HashAlgorithm SHA256
 if (-not $sig) { throw "Set-AuthenticodeSignature returned nothing for $Exe" }
 if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumb) {

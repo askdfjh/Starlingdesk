@@ -30,12 +30,14 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <shellapi.h>
+#  include <string>
 #endif
 
 namespace {
 
 #ifdef Q_OS_WIN
-// 诊断用：被控端是否继承了壳的 UIAccess（UAC 管理员确认框需要它）
+// 诊断用：被控端自身是否拿到 UIAccess（TokenUIAccess 不会随子进程继承）
 QString childTokenState(qint64 pid)
 {
     if (pid <= 0)
@@ -58,6 +60,25 @@ QString childTokenState(qint64 pid)
     if (!ok)
         return QStringLiteral("未知");
     return uiAccess ? QStringLiteral("UIAccess=已启用") : QStringLiteral("UIAccess=未启用");
+}
+
+// 对应 QProcess::terminate 的语义：给该进程的顶层窗口发 WM_CLOSE
+struct CloseWindowCtx {
+    DWORD pid;
+};
+BOOL CALLBACK closeWindowProc(HWND hwnd, LPARAM lp)
+{
+    auto *ctx = reinterpret_cast<CloseWindowCtx *>(lp);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == ctx->pid)
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    return TRUE;
+}
+void requestGracefulClose(DWORD pid)
+{
+    CloseWindowCtx ctx{pid};
+    EnumWindows(closeWindowProc, reinterpret_cast<LPARAM>(&ctx));
 }
 #endif
 
@@ -186,6 +207,12 @@ SunshineHost::SunshineHost(QObject *parent)
 
 SunshineHost::~SunshineHost()
 {
+#ifdef Q_OS_WIN
+    if (m_winProc) {
+        shutdown();
+        return;
+    }
+#endif
     if (m_proc && m_proc->state() != QProcess::NotRunning) {
         m_proc->terminate();
         m_proc->waitForFinished(3000);
@@ -222,11 +249,79 @@ QString SunshineHost::logPath() const
 
 bool SunshineHost::running() const
 {
-    if (m_proc && m_proc->state() != QProcess::NotRunning)
+    if (hostAlive())
         return true;
     // 端口状态由异步探测维护，4 秒刷新不再同步阻塞
     return m_portUp;
 }
+
+bool SunshineHost::hostAlive() const
+{
+#ifdef Q_OS_WIN
+    if (m_winProc)
+        return true;
+#endif
+    return m_proc && m_proc->state() != QProcess::NotRunning;
+}
+
+#ifdef Q_OS_WIN
+void SunshineHost::reapHostWindows()
+{
+    if (!m_winProc)
+        return;
+    HANDLE proc = static_cast<HANDLE>(m_winProc);
+    if (WaitForSingleObject(proc, 0) != WAIT_OBJECT_0)
+        return;
+    DWORD code = 0;
+    GetExitCodeProcess(proc, &code);
+    CloseHandle(proc);
+    m_winProc = nullptr;
+    m_winPid = 0;
+    if (m_procWatch)
+        m_procWatch->stop();
+    qInfo().noquote() << "被控端进程已退出" << static_cast<int>(code);
+    emit changed();
+}
+
+bool SunshineHost::launchHostWindows(const QString &exe, QString *detail)
+{
+    const std::wstring wfile = QDir::toNativeSeparators(exe).toStdWString();
+    // 配置路径可能含空格，参数里显式加引号
+    const std::wstring wparams =
+        QStringLiteral("\"%1\" system_tray=false")
+            .arg(QDir::toNativeSeparators(configPath()))
+            .toStdWString();
+    const std::wstring wdir =
+        QDir::toNativeSeparators(QFileInfo(exe).absolutePath()).toStdWString();
+
+    // 子进程不继承 UIAccess，被控端必须自己走 ShellExecute → AppInfo 校验
+    // （清单 uiAccess="true" + 受信任证书签名 + Program Files 安全目录）才会被授予
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NO_CONSOLE;
+    sei.lpVerb = L"open";
+    sei.lpFile = wfile.c_str();
+    sei.lpParameters = wparams.c_str();
+    sei.lpDirectory = wdir.c_str();
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) {
+        const DWORD err = GetLastError();
+        qWarning().noquote() << "ShellExecuteEx 启动被控端失败，错误码" << static_cast<int>(err);
+        return false;
+    }
+
+    m_winProc = sei.hProcess;
+    m_winPid = static_cast<qint64>(GetProcessId(sei.hProcess));
+    if (!m_procWatch) {
+        m_procWatch = new QTimer(this);
+        m_procWatch->setInterval(300);
+        connect(m_procWatch, &QTimer::timeout, this, &SunshineHost::reapHostWindows);
+    }
+    m_procWatch->start();
+    qInfo().noquote() << "被控端进程权限状态:" << childTokenState(m_winPid);
+    return true;
+}
+#endif
 
 QString SunshineHost::configuredHostCert() const
 {
@@ -518,7 +613,7 @@ void SunshineHost::stopSystemServiceAsync(std::function<void()> then)
 
 void SunshineHost::pollPort(int attempt)
 {
-    if (!m_proc || m_proc->state() == QProcess::NotRunning) {
+    if (!hostAlive()) {
         finishToggle(true, false, QStringLiteral("被控组件启动失败"));
         return;
     }
@@ -565,6 +660,14 @@ bool SunshineHost::startHost(QString *detail)
     QDir().mkpath(QFileInfo(logPath()).absolutePath());
     rotateIfLarge(logPath(), 10 * 1024 * 1024);
 
+#ifdef Q_OS_WIN
+    // 被控端自己必须拿到 UIAccess（TokenUIAccess 不随子进程继承），
+    // 只能经 ShellExecuteEx → AppInfo 校验后启动；失败则退回普通子进程保底串流
+    if (launchHostWindows(exe, detail))
+        return true;
+    qWarning().noquote() << "被控端未能以 UIAccess 启动，退回普通子进程:" << *detail;
+#endif
+
     m_proc = new QProcess(this);
     m_proc->setProgram(exe);
     // system_tray=false：被控端由主程序托管，不再单独占一个系统托盘图标
@@ -595,6 +698,22 @@ bool SunshineHost::startHost(QString *detail)
 void SunshineHost::stopHost()
 {
     stopDeferredRestart();
+#ifdef Q_OS_WIN
+    if (m_winProc) {
+        if (m_procWatch)
+            m_procWatch->stop();
+        HANDLE proc = static_cast<HANDLE>(m_winProc);
+        const DWORD pid = static_cast<DWORD>(m_winPid);
+        m_winProc = nullptr;
+        m_winPid = 0;
+        requestGracefulClose(pid);
+        QTimer::singleShot(3000, this, [proc] {
+            if (WaitForSingleObject(proc, 0) == WAIT_TIMEOUT)
+                TerminateProcess(proc, 0);
+            CloseHandle(proc);
+        });
+    }
+#endif
     if (m_proc) {
         QProcess *proc = m_proc;
         m_proc = nullptr;
@@ -616,6 +735,23 @@ void SunshineHost::stopHost()
 
 void SunshineHost::shutdown()
 {
+#ifdef Q_OS_WIN
+    if (m_winProc) {
+        if (m_procWatch)
+            m_procWatch->stop();
+        HANDLE proc = static_cast<HANDLE>(m_winProc);
+        const DWORD pid = static_cast<DWORD>(m_winPid);
+        m_winProc = nullptr;
+        m_winPid = 0;
+        requestGracefulClose(pid);
+        if (WaitForSingleObject(proc, 3000) == WAIT_TIMEOUT) {
+            TerminateProcess(proc, 0);
+            WaitForSingleObject(proc, 1000);
+        }
+        CloseHandle(proc);
+        m_portUp = false;
+    }
+#endif
     if (!m_proc)
         return;
     QProcess *proc = m_proc;

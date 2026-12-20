@@ -51,6 +51,15 @@ private:
     void stopSystemServiceAsync(std::function<void()> then);
     void pollPort(int attempt);
     void finishToggle(bool on, bool ok, const QString &error);
+    bool hostAlive() const;
+#ifdef Q_OS_WIN
+    bool launchHostWindows(const QString &exe, QString *detail);
+    void reapHostWindows();
+    // ShellExecuteEx 拿到的进程句柄（ShellExecute 走的 AppInfo 路径才能给被控端授予 UIAccess）
+    void *m_winProc = nullptr;
+    qint64 m_winPid = 0;
+    QTimer *m_procWatch = nullptr;
+#endif
 
     QString binary() const;
     QString configDir() const;

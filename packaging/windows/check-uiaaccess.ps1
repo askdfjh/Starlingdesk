@@ -51,6 +51,16 @@ if (Test-Path -LiteralPath $exe) {
     Write-Host "  (not found: $exe)" -ForegroundColor Yellow
 }
 
+$sun = Join-Path $InstallDir "bin\sunshine\sunshine.exe"
+if (Test-Path -LiteralPath $sun) {
+    $ssig = Get-AuthenticodeSignature -LiteralPath $sun
+    $stxt = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($sun))
+    Write-Host "  Sunshine  : $($ssig.Status) / $($ssig.SignerCertificate.Subject)"
+    Write-Host "  Sunshine manifest uiAccess=`"true`"=$($stxt.Contains('uiAccess="true"'))"
+} else {
+    Write-Host "  (sunshine.exe not found: $sun)" -ForegroundColor Yellow
+}
+
 Write-Host "== Machine certificate stores ==" -ForegroundColor Cyan
 $certs = Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher -ErrorAction SilentlyContinue |
     Where-Object { $_.Subject -like "*Starlingdesk Code Signing*" }

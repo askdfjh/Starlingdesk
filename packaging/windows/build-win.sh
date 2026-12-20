@@ -108,11 +108,11 @@ install -m755 "$EXE" "$OUT/Starlingdesk.exe"
 # 证书在本机 .deps/signing 自签生成（不入库），公钥证书随包放进安装目录，由安装器导入系统根。
 log "签名（UIAccess）"
 SIGN_SCRIPT="$ROOT/packaging/windows/sign-win.ps1"
+win_path() { cygpath -w "$1" 2>/dev/null || printf '%s' "$1"; }
 if [ "${RD_SKIP_SIGN:-0}" = "1" ]; then
     printf '\033[1;33m警告\033[0m RD_SKIP_SIGN=1：跳过签名；带 uiAccess 的 exe 未签名会被 Windows 拒绝启动\n'
 else
     if command -v powershell.exe >/dev/null 2>&1; then
-        win_path() { cygpath -w "$1" 2>/dev/null || printf '%s' "$1"; }
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win_path "$SIGN_SCRIPT")" \
             -Exe "$(win_path "$OUT/Starlingdesk.exe")" \
             -CertOut "$(win_path "$OUT/starlingdesk-codesign.cer")" \
@@ -154,6 +154,23 @@ install -m755 "$DEPS/win/wintun.dll" "$OUT/bin/"
 log "被控端 / 主控端"
 cp -a "$DEPS/win/sz/Sunshine/." "$OUT/bin/sunshine/"
 cp -a "$DEPS/win/mz/." "$OUT/bin/moonlight/"
+
+# TokenUIAccess 不会随子进程继承：sunshine.exe 自身也要嵌 uiAccess="true" 并签名，
+# 由壳通过 ShellExecuteEx 启动经 AppInfo 校验后单独授予 UIAccess
+if [ "${RD_SKIP_SIGN:-0}" = "1" ]; then
+    printf '\033[1;33m警告\033[0m RD_SKIP_SIGN=1：跳过被控端 UIAccess 清单与签名（远程将无法操作 UAC 确认框）\n'
+else
+    if command -v powershell.exe >/dev/null 2>&1; then
+        powershell.exe -NoProfile -ExecutionPolicy Bypass \
+            -File "$(win_path "$ROOT/packaging/windows/apply-uiaaccess.ps1")" \
+            -Exe "$(win_path "$OUT/bin/sunshine/sunshine.exe")" \
+            || { echo "被控端 UIAccess 处理失败（需要 Windows SDK 的 mt.exe 与本机证书）"; exit 1; }
+    else
+        printf '\033[1;31m错误\033[0m 未找到 powershell.exe，无法为 sunshine.exe 写入 UIAccess 清单并签名。\n'
+        echo "       请在 Windows 上执行打包；若要跳过，设置 RD_SKIP_SIGN=1。"
+        exit 1
+    fi
+fi
 cp -f "$ROOT/packaging/windows/starlingdesk.ico" "$OUT/starlingdesk.ico"
 
 # 排障入口：带 Qt 插件调试跑一次，然后把日志摊开
