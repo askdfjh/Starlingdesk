@@ -673,7 +673,7 @@ SettingsPage::SettingsPage(QWidget *parent)
         QSettings().setValue(QStringLiteral("ui/chatDrawerEnabled"), on);
         emit chatDrawerEnabledChanged(on);
     });
-    addRow(QStringLiteral("桌面侧边聊天与文件互传抽屉"), m_chatDrawer, true);
+    addRow(QStringLiteral("桌面侧边聊天与文件互传（非远控时）"), m_chatDrawer, true);
 
     m_hideFullscreen = new ToggleSwitch;
     m_hideFullscreen->setChecked(QSettings().value(QStringLiteral("ui/hideDrawerInFullscreen"), true).toBool());

@@ -35,6 +35,7 @@ struct ChatMessage {
     QString localPath;
     qint64 timestamp = 0;
     TransferState state = TransferState::None;
+    QString stateDetail; // 传输状态说明（"发送完成" 等），持久化到本地聊天记录
 };
 
 // 同账号 P2P 聊天与文件传输服务：
@@ -71,6 +72,10 @@ public:
     void acceptFileOffer(const QString &transferId);
     void rejectFileOffer(const QString &transferId);
 
+    // 本地持久化的聊天记录（按时间升序），按对端 IP 分组
+    QVector<ChatMessage> history(const QString &peerIp) const;
+    void clearHistory(const QString &peerIp);
+
 signals:
     void messageAdded(const ChatMessage &msg);
     void transferStateChanged(const QString &id, ChatMessage::TransferState state,
@@ -104,10 +109,21 @@ private:
     static bool verifyAuth(const QJsonObject &meta);
     static QString uniqueSavePath(const QString &dirPath, const QString &rawName);
 
+    // 聊天记录落盘：<AppLocalData>/chat-history/<peerHash>.jsonl
+    void loadHistory();
+    void appendHistory(const ChatMessage &msg);
+    void updateHistoryState(const QString &id, ChatMessage::TransferState state,
+                            const QString &localPath, const QString &detail);
+    void persistHistory(const QString &peerIp);
+    static QString historyFilePath(const QString &peerIp);
+    void emitTransferState(const QString &id, ChatMessage::TransferState state,
+                           const QString &localPath, const QString &detail);
+
     QTcpServer *m_server = nullptr;
     QString m_selfHost;
     QString m_selfIp;
     QString m_boundIp;
     QHash<QString, PendingOutgoing> m_outgoing;
     QHash<QString, PendingIncoming> m_incoming;
+    QHash<QString, QVector<ChatMessage>> m_history;
 };

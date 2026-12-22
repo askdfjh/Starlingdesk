@@ -3,28 +3,22 @@
 #include "PeerChat.h"
 #include "Tailnet.h"
 
-#include <QHash>
 #include <QVector>
 #include <QWidget>
 
-class QComboBox;
+class ChatPanel;
 class QDragEnterEvent;
 class QDropEvent;
 class QEvent;
 class QFrame;
 class QLabel;
 class QMouseEvent;
-class QPlainTextEdit;
-class QProgressBar;
-class QPushButton;
-class QScrollArea;
 class QTimer;
-class QVBoxLayout;
 
-// 桌面靠边悬浮聊天抽屉：
+// 桌面靠边悬浮聊天抽屉（非远控串流时使用；远控期间聊天改由顶部快捷栏承载）：
 // - 默认收起为贴在屏幕右边缘的细长拉手（带未读红点，可上下拖动）
-// - 点击拉出聊天框，支持打字、Ctrl+V 粘贴截图、拖拽/选择图片与文件、大文件确认接收
-// - 全屏游戏时自动隐藏，退出全屏后自动恢复
+// - 点击拉出聊天面板（复用 ChatPanel：日期分组、+ 按钮、拖拽传文件）
+// - 全屏游戏或进入远控串流时自动隐藏，结束后自动恢复
 class ChatDrawer : public QWidget {
     Q_OBJECT
 
@@ -36,6 +30,7 @@ public:
     void setEnabledByUser(bool enabled);
     void setHideInFullscreenGame(bool hide);
     void setActiveStreamPid(qint64 pid);
+    void setStreamActive(bool active);
     void toggleExpanded();
     void setExpanded(bool expanded);
     bool isExpanded() const { return m_expanded; }
@@ -49,47 +44,24 @@ protected:
     void dropEvent(QDropEvent *e) override;
 
 private:
-    struct FileCardWidgets {
-        QLabel *statusLabel = nullptr;
-        QProgressBar *progress = nullptr;
-        QPushButton *acceptBtn = nullptr;
-        QPushButton *rejectBtn = nullptr;
-        QPushButton *openBtn = nullptr;
-        QString localPath;
-    };
-
     void updateGeometryForState();
     void updateHandleStyle();
     void checkFullscreenGame();
-    void appendMessageWidget(const ChatMessage &msg);
-    void sendCurrentText();
-    void pickAndSendImage();
-    void pickAndSendFile();
-    void sendLocalPaths(const QStringList &paths);
-    QString currentPeerIp() const;
-    QString currentPeerHost() const;
-    void selectPeerByIp(const QString &ip);
-    void scrollToBottom();
+    bool canShow() const;
 
     PeerChat *m_chat = nullptr;
+    ChatPanel *m_panel = nullptr;
     QFrame *m_handle = nullptr;
     QLabel *m_handleDot = nullptr;
-    QFrame *m_panel = nullptr;
-    QComboBox *m_peerCombo = nullptr;
-    QScrollArea *m_scroll = nullptr;
-    QVBoxLayout *m_msgLayout = nullptr;
-    QPlainTextEdit *m_input = nullptr;
-    QLabel *m_emptyHint = nullptr;
-
     QTimer *m_fsTimer = nullptr;
-    QHash<QString, FileCardWidgets> m_fileCards;
-    QVector<Device> m_devices;
 
+    QVector<Device> m_devices;
     bool m_expanded = false;
     bool m_sessionActive = false;
     bool m_userEnabled = true;
     bool m_hideInFullscreen = true;
     bool m_hiddenByGame = false;
+    bool m_streamActive = false;
     bool m_hasUnread = false;
     qint64 m_activeStreamPid = 0;
 

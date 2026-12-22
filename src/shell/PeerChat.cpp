@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QMessageAuthenticationCode>
 #include <QNetworkProxy>
+#include <QSaveFile>
 #include <QSharedPointer>
 #include <QStandardPaths>
 #include <QTcpServer>
@@ -22,10 +23,76 @@
 #include <QUuid>
 #include <QtEndian>
 
+#include <algorithm>
+
 namespace {
 
 constexpr qint64 kChunkBytes = 64 * 1024;
 constexpr quint32 kMaxMetaBytes = 256 * 1024;
+constexpr int kMaxHistoryPerPeer = 400;
+
+QString kindToString(ChatMessage::Kind kind)
+{
+    switch (kind) {
+    case ChatMessage::Kind::Image: return QStringLiteral("image");
+    case ChatMessage::Kind::FileOffer: return QStringLiteral("file");
+    case ChatMessage::Kind::Text:
+    default: return QStringLiteral("text");
+    }
+}
+
+ChatMessage::Kind kindFromString(const QString &s)
+{
+    if (s == QLatin1String("image"))
+        return ChatMessage::Kind::Image;
+    if (s == QLatin1String("file"))
+        return ChatMessage::Kind::FileOffer;
+    return ChatMessage::Kind::Text;
+}
+
+QJsonObject messageToJson(const ChatMessage &m)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("id"), m.id);
+    o.insert(QStringLiteral("peerIp"), m.peerIp);
+    o.insert(QStringLiteral("peerHost"), m.peerHost);
+    o.insert(QStringLiteral("outgoing"), m.outgoing);
+    o.insert(QStringLiteral("kind"), kindToString(m.kind));
+    o.insert(QStringLiteral("text"), m.text);
+    o.insert(QStringLiteral("fileName"), m.fileName);
+    o.insert(QStringLiteral("fileSize"), m.fileSize);
+    o.insert(QStringLiteral("localPath"), m.localPath);
+    o.insert(QStringLiteral("timestamp"), m.timestamp);
+    o.insert(QStringLiteral("state"), int(m.state));
+    o.insert(QStringLiteral("stateDetail"), m.stateDetail);
+    return o;
+}
+
+ChatMessage messageFromJson(const QJsonObject &o)
+{
+    ChatMessage m;
+    m.id = o.value(QStringLiteral("id")).toString();
+    m.peerIp = o.value(QStringLiteral("peerIp")).toString();
+    m.peerHost = o.value(QStringLiteral("peerHost")).toString();
+    m.outgoing = o.value(QStringLiteral("outgoing")).toBool();
+    m.kind = kindFromString(o.value(QStringLiteral("kind")).toString());
+    m.text = o.value(QStringLiteral("text")).toString();
+    m.fileName = o.value(QStringLiteral("fileName")).toString();
+    m.fileSize = o.value(QStringLiteral("fileSize")).toInteger(0);
+    m.localPath = o.value(QStringLiteral("localPath")).toString();
+    m.timestamp = o.value(QStringLiteral("timestamp")).toInteger(0);
+    m.state = ChatMessage::TransferState(o.value(QStringLiteral("state")).toInt(0));
+    m.stateDetail = o.value(QStringLiteral("stateDetail")).toString();
+    return m;
+}
+
+QString historyDir()
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const QString dir = QDir(base).filePath(QStringLiteral("chat-history"));
+    QDir().mkpath(dir);
+    return dir;
+}
 
 QByteArray buildFrame(const QJsonObject &meta, const QByteArray &payload = {})
 {
@@ -53,6 +120,7 @@ QString cleanRemoteIp(const QHostAddress &addr)
 PeerChat::PeerChat(QObject *parent)
     : QObject(parent)
 {
+    loadHistory();
 }
 
 PeerChat::~PeerChat()
@@ -194,6 +262,7 @@ QString PeerChat::sendText(const QString &peerIp, const QString &peerHost, const
     meta.insert(QStringLiteral("ts"), ts);
 
     sendControlFrame(peerIp, meta, {}, id);
+    appendHistory(msg);
     return id;
 }
 
@@ -257,6 +326,7 @@ QString PeerChat::sendImageData(const QString &peerIp, const QString &peerHost,
     meta.insert(QStringLiteral("ts"), ts);
 
     sendControlFrame(peerIp, meta, pngData, id);
+    appendHistory(msg);
     return id;
 }
 
@@ -290,6 +360,7 @@ QString PeerChat::sendFileOffer(const QString &peerIp, const QString &peerHost, 
     msg.localPath = item.filePath;
     msg.timestamp = ts;
     msg.state = ChatMessage::TransferState::PendingConfirm;
+    msg.stateDetail = QStringLiteral("等待对方点击确认接收…");
     emit messageAdded(msg);
 
     QJsonObject meta;
@@ -304,6 +375,7 @@ QString PeerChat::sendFileOffer(const QString &peerIp, const QString &peerHost, 
     meta.insert(QStringLiteral("ts"), ts);
 
     sendControlFrame(peerIp, meta, {}, id);
+    appendHistory(msg);
     return id;
 }
 
@@ -312,7 +384,7 @@ void PeerChat::acceptFileOffer(const QString &transferId)
     if (!m_incoming.contains(transferId))
         return;
     const PendingIncoming inc = m_incoming.value(transferId);
-    emit transferStateChanged(transferId, ChatMessage::TransferState::Transferring,
+    emitTransferState(transferId, ChatMessage::TransferState::Transferring,
                               QString(), QStringLiteral("等待对方发送…"));
 
     const QString nonce = QUuid::createUuid().toString(QUuid::Id128);
@@ -332,7 +404,7 @@ void PeerChat::rejectFileOffer(const QString &transferId)
     if (!m_incoming.contains(transferId))
         return;
     const PendingIncoming inc = m_incoming.take(transferId);
-    emit transferStateChanged(transferId, ChatMessage::TransferState::Rejected,
+    emitTransferState(transferId, ChatMessage::TransferState::Rejected,
                               QString(), QStringLiteral("已拒绝接收"));
 
     const QString nonce = QUuid::createUuid().toString(QUuid::Id128);
@@ -360,7 +432,7 @@ void PeerChat::sendControlFrame(const QString &peerIp, const QJsonObject &meta,
     connect(timeout, &QTimer::timeout, sock, [this, sock, transferIdForError] {
         if (sock->state() != QAbstractSocket::ConnectedState) {
             if (!transferIdForError.isEmpty()) {
-                emit transferStateChanged(transferIdForError, ChatMessage::TransferState::Failed,
+                emitTransferState(transferIdForError, ChatMessage::TransferState::Failed,
                                           QString(), QStringLiteral("连接超时，对方可能离线"));
             }
             sock->abort();
@@ -384,7 +456,7 @@ void PeerChat::sendControlFrame(const QString &peerIp, const QJsonObject &meta,
         if (err == QAbstractSocket::RemoteHostClosedError && sock->bytesToWrite() == 0)
             return;
         if (!transferIdForError.isEmpty()) {
-            emit transferStateChanged(transferIdForError, ChatMessage::TransferState::Failed,
+            emitTransferState(transferIdForError, ChatMessage::TransferState::Failed,
                                       QString(), QStringLiteral("发送失败：%1").arg(sock->errorString()));
         }
         sock->deleteLater();
@@ -397,7 +469,7 @@ void PeerChat::startFileUpload(const PendingOutgoing &item)
     auto *file = new QFile(item.filePath);
     if (!file->open(QIODevice::ReadOnly)) {
         delete file;
-        emit transferStateChanged(item.id, ChatMessage::TransferState::Failed,
+        emitTransferState(item.id, ChatMessage::TransferState::Failed,
                                   item.filePath, QStringLiteral("无法读取本地文件"));
         return;
     }
@@ -435,7 +507,7 @@ void PeerChat::startFileUpload(const PendingOutgoing &item)
         }
         if (file->atEnd() && sock->bytesToWrite() == 0 && !st->finished) {
             st->finished = true;
-            emit transferStateChanged(item.id, ChatMessage::TransferState::Completed,
+            emitTransferState(item.id, ChatMessage::TransferState::Completed,
                                       item.filePath, QStringLiteral("发送完成"));
             sock->disconnectFromHost();
         }
@@ -451,12 +523,12 @@ void PeerChat::startFileUpload(const PendingOutgoing &item)
             [this, sock, item, st](QAbstractSocket::SocketError) {
         if (st->finished)
             return;
-        emit transferStateChanged(item.id, ChatMessage::TransferState::Failed,
+        emitTransferState(item.id, ChatMessage::TransferState::Failed,
                                   item.filePath, QStringLiteral("传输中断：%1").arg(sock->errorString()));
         sock->deleteLater();
     });
 
-    emit transferStateChanged(item.id, ChatMessage::TransferState::Transferring,
+    emitTransferState(item.id, ChatMessage::TransferState::Transferring,
                               item.filePath, QStringLiteral("正在发送…"));
     sock->connectToHost(item.peerIp, kPort);
 }
@@ -524,6 +596,7 @@ void PeerChat::onNewConnection()
                     msg.text = st->meta.value(QStringLiteral("text")).toString();
                     msg.timestamp = ts;
                     emit messageAdded(msg);
+                    appendHistory(msg);
                     sock->disconnectFromHost();
                     return;
                 }
@@ -547,7 +620,9 @@ void PeerChat::onNewConnection()
                     msg.fileSize = inc.fileSize;
                     msg.timestamp = ts;
                     msg.state = ChatMessage::TransferState::PendingConfirm;
+                    msg.stateDetail = QStringLiteral("对方请求发送文件，请确认接收");
                     emit messageAdded(msg);
+                    appendHistory(msg);
                     sock->disconnectFromHost();
                     return;
                 }
@@ -563,7 +638,7 @@ void PeerChat::onNewConnection()
 
                 if (type == QStringLiteral("file_reject")) {
                     m_outgoing.remove(id);
-                    emit transferStateChanged(id, ChatMessage::TransferState::Rejected,
+                    emitTransferState(id, ChatMessage::TransferState::Rejected,
                                               QString(), QStringLiteral("对方已拒绝接收"));
                     sock->disconnectFromHost();
                     return;
@@ -626,9 +701,10 @@ void PeerChat::onNewConnection()
                         msg.timestamp = st->meta.value(QStringLiteral("ts")).toInteger(
                             QDateTime::currentSecsSinceEpoch());
                         emit messageAdded(msg);
+                        appendHistory(msg);
                     } else {
                         m_incoming.remove(id);
-                        emit transferStateChanged(id, ChatMessage::TransferState::Completed,
+                        emitTransferState(id, ChatMessage::TransferState::Completed,
                                                   st->finalPath, QStringLiteral("接收完成"));
                     }
                     sock->disconnectFromHost();
@@ -644,11 +720,139 @@ void PeerChat::onNewConnection()
                 const QString id = st->meta.value(QStringLiteral("id")).toString();
                 if (type == QStringLiteral("file_data")) {
                     m_incoming.remove(id);
-                    emit transferStateChanged(id, ChatMessage::TransferState::Failed,
+                    emitTransferState(id, ChatMessage::TransferState::Failed,
                                               QString(), QStringLiteral("传输中断"));
                 }
             }
             sock->deleteLater();
         });
     }
+}
+
+QString PeerChat::historyFilePath(const QString &peerIp)
+{
+    const QString key = QString::fromLatin1(
+        QCryptographicHash::hash(peerIp.toUtf8(), QCryptographicHash::Sha1).toHex().left(20));
+    return QDir(historyDir()).filePath(key + QStringLiteral(".jsonl"));
+}
+
+void PeerChat::loadHistory()
+{
+    const QDir dir(historyDir());
+    const QStringList files = dir.entryList(QStringList{QStringLiteral("*.jsonl")}, QDir::Files);
+    for (const QString &name : files) {
+        QFile f(dir.filePath(name));
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        while (!f.atEnd()) {
+            const QByteArray line = f.readLine().trimmed();
+            if (line.isEmpty())
+                continue;
+            const QJsonDocument doc = QJsonDocument::fromJson(line);
+            if (!doc.isObject())
+                continue;
+            ChatMessage msg = messageFromJson(doc.object());
+            if (msg.id.isEmpty() || msg.peerIp.isEmpty())
+                continue;
+            // 上次运行遗留的未完成传输：对端已离线，标记为过期，避免重启后仍可点确认接收
+            if (msg.state == ChatMessage::TransferState::PendingConfirm
+                || msg.state == ChatMessage::TransferState::Transferring) {
+                msg.state = ChatMessage::TransferState::Failed;
+                msg.stateDetail = QStringLiteral("会话已结束，传输未完成");
+            }
+            auto &list = m_history[msg.peerIp];
+            bool replaced = false;
+            for (ChatMessage &existing : list) {
+                if (existing.id == msg.id) {
+                    existing = msg;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced)
+                list.append(msg);
+        }
+    }
+    for (auto it = m_history.begin(); it != m_history.end(); ++it) {
+        auto &list = it.value();
+        std::sort(list.begin(), list.end(), [](const ChatMessage &a, const ChatMessage &b) {
+            return a.timestamp < b.timestamp;
+        });
+        if (list.size() > kMaxHistoryPerPeer)
+            list.erase(list.begin(), list.begin() + (list.size() - kMaxHistoryPerPeer));
+    }
+}
+
+void PeerChat::appendHistory(const ChatMessage &msg)
+{
+    if (msg.id.isEmpty() || msg.peerIp.isEmpty())
+        return;
+    auto &list = m_history[msg.peerIp];
+    bool replaced = false;
+    for (ChatMessage &existing : list) {
+        if (existing.id == msg.id) {
+            existing = msg;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+        list.append(msg);
+    std::sort(list.begin(), list.end(), [](const ChatMessage &a, const ChatMessage &b) {
+        return a.timestamp < b.timestamp;
+    });
+    if (list.size() > kMaxHistoryPerPeer)
+        list.erase(list.begin(), list.begin() + (list.size() - kMaxHistoryPerPeer));
+    persistHistory(msg.peerIp);
+}
+
+void PeerChat::updateHistoryState(const QString &id, ChatMessage::TransferState state,
+                                  const QString &localPath, const QString &detail)
+{
+    for (auto it = m_history.begin(); it != m_history.end(); ++it) {
+        auto &list = it.value();
+        for (ChatMessage &m : list) {
+            if (m.id != id)
+                continue;
+            m.state = state;
+            if (!localPath.isEmpty())
+                m.localPath = localPath;
+            m.stateDetail = detail;
+            persistHistory(it.key());
+            return;
+        }
+    }
+}
+
+void PeerChat::emitTransferState(const QString &id, ChatMessage::TransferState state,
+                                 const QString &localPath, const QString &detail)
+{
+    updateHistoryState(id, state, localPath, detail);
+    emit transferStateChanged(id, state, localPath, detail);
+}
+
+void PeerChat::persistHistory(const QString &peerIp)
+{
+    const QVector<ChatMessage> list = m_history.value(peerIp);
+    QSaveFile f(historyFilePath(peerIp));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
+        return;
+    for (const ChatMessage &m : list) {
+        f.write(QJsonDocument(messageToJson(m)).toJson(QJsonDocument::Compact));
+        f.write("\n");
+    }
+    f.commit();
+}
+
+QVector<ChatMessage> PeerChat::history(const QString &peerIp) const
+{
+    return m_history.value(peerIp);
+}
+
+void PeerChat::clearHistory(const QString &peerIp)
+{
+    if (peerIp.isEmpty())
+        return;
+    m_history.remove(peerIp);
+    QFile::remove(historyFilePath(peerIp));
 }

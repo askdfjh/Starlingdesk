@@ -30,6 +30,8 @@ add_executable(starlingdesk WIN32 MACOSX_BUNDLE
     SunshineHost.h
     PeerChat.cpp
     PeerChat.h
+    ChatPanel.cpp
+    ChatPanel.h
     ChatDrawer.cpp
     ChatDrawer.h
     StreamToolbar.cpp

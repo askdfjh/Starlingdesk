@@ -442,6 +442,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_chat = new PeerChat(this);
     m_chatDrawer = new ChatDrawer(m_chat);
     m_streamToolbar = new StreamToolbar;
+    m_streamToolbar->setChat(m_chat);
     connect(m_settingsPage, &SettingsPage::chatDrawerEnabledChanged, this, [this](bool on) {
         if (m_chatDrawer)
             m_chatDrawer->setEnabledByUser(on);
@@ -449,10 +450,6 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_settingsPage, &SettingsPage::hideDrawerInFullscreenChanged, this, [this](bool on) {
         if (m_chatDrawer)
             m_chatDrawer->setHideInFullscreenGame(on);
-    });
-    connect(m_streamToolbar, &StreamToolbar::toggleChatRequested, this, [this] {
-        if (m_chatDrawer)
-            m_chatDrawer->toggleExpanded();
     });
     connect(m_streamToolbar, &StreamToolbar::disconnectRequested, this, [this] {
         if (m_streamProc && m_streamProc->state() != QProcess::NotRunning) {
@@ -704,6 +701,8 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_chatDrawer->setDevices(st.devices);
         m_chatDrawer->setSessionActive(running);
     }
+    if (m_streamToolbar)
+        m_streamToolbar->setDevices(st.devices);
     if (running && m_identity)
         m_identity->sync(); // 内部按 60 秒节流，顺带把新设备公钥同步到被控端
     if (signature != m_lastSignature) {
@@ -876,8 +875,10 @@ void MainWindow::launchStream(const QString &ip)
             output->remove(0, output->size() - 4096);
     });
     connect(proc, &QProcess::started, this, [this, proc, targetName, screen] {
-        if (m_chatDrawer)
+        if (m_chatDrawer) {
             m_chatDrawer->setActiveStreamPid(proc->processId());
+            m_chatDrawer->setStreamActive(true);
+        }
         if (m_streamToolbar)
             m_streamToolbar->attachToStream(proc->processId(), targetName, screen);
     });
@@ -885,8 +886,10 @@ void MainWindow::launchStream(const QString &ip)
         if (e == QProcess::FailedToStart) {
             if (m_streamToolbar)
                 m_streamToolbar->detach();
-            if (m_chatDrawer)
+            if (m_chatDrawer) {
                 m_chatDrawer->setActiveStreamPid(0);
+                m_chatDrawer->setStreamActive(false);
+            }
             m_devicesPage->setStatus(QStringLiteral("串流组件启动失败"));
         }
     });
@@ -898,8 +901,10 @@ void MainWindow::launchStream(const QString &ip)
             m_streamProc = nullptr;
         if (m_streamToolbar)
             m_streamToolbar->detach();
-        if (m_chatDrawer)
+        if (m_chatDrawer) {
             m_chatDrawer->setActiveStreamPid(0);
+            m_chatDrawer->setStreamActive(false);
+        }
         proc->deleteLater();
         if (userStopped || code == 0 || status == QProcess::CrashExit) {
             m_devicesPage->setStatus(QString());
@@ -972,7 +977,9 @@ void MainWindow::setupTray()
     });
     QAction *chatAct = menu->addAction(QStringLiteral("侧边聊天与文件互传"));
     connect(chatAct, &QAction::triggered, this, [this] {
-        if (m_chatDrawer)
+        if (m_streamToolbar && m_streamToolbar->isAttached())
+            m_streamToolbar->toggleChat();
+        else if (m_chatDrawer)
             m_chatDrawer->toggleExpanded();
     });
     QAction *settingsAct = menu->addAction(QStringLiteral("设置"));
