@@ -15,10 +15,11 @@ class QLabel;
 class QNetworkAccessManager;
 class QProcess;
 class QPushButton;
+class QResizeEvent;
 class QStackedWidget;
 class QSystemTrayIcon;
 class AuthPage;
-class ChatDrawer;
+class ChatPanel;
 class PeerChat;
 class StreamToolbar;
 class DeviceIdentity;
@@ -39,6 +40,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
     bool event(QEvent *e) override;
 
 private slots:
@@ -50,6 +52,11 @@ private:
     void setupShortcuts();
     void updateNavIcons();
     void switchPage(int index);
+    void setChatAvailable(bool available);
+    void updateTopChatButton();
+    void toggleChatPopup();
+    void setChatPopupVisible(bool visible);
+    void positionChatPopup();
     void syncHostUi(bool on, bool enabled = true);
     void onTailnetRefreshed(const TailnetState &st);
     void connectTo(const QString &ip);
@@ -67,6 +74,10 @@ private:
     void clearAccountSession();
     void applyServerConfig(const QString &server);
 
+    QFrame *m_topBar = nullptr;
+    QPushButton *m_topChatBtn = nullptr;
+    QWidget *m_chatPopup = nullptr;
+    ChatPanel *m_topChatPanel = nullptr;
     QFrame *m_sidebar = nullptr;
     NavButton *m_navDevices = nullptr;
     NavButton *m_navHost = nullptr;
@@ -85,7 +96,6 @@ private:
     DeviceIdentity *m_identity = nullptr;
     SunshineHost *m_host = nullptr;
     PeerChat *m_chat = nullptr;
-    ChatDrawer *m_chatDrawer = nullptr;
     StreamToolbar *m_streamToolbar = nullptr;
     QPointer<QProcess> m_streamProc;
     QNetworkAccessManager *m_probe = nullptr;
@@ -98,6 +108,9 @@ private:
     bool m_toggling = false;
     bool m_hostAuto = false;
     bool m_manualLogin = false;
+    bool m_chatAvailable = false;
+    bool m_chatUserEnabled = true;
+    bool m_topChatUnread = false;
     bool m_lastNetOk = false;
     bool m_awaitingPeer = false;
     bool m_userStoppingStream = false;

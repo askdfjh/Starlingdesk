@@ -1,10 +1,10 @@
 #include "MainWindow.h"
 
-#include "ChatDrawer.h"
 #include "DeviceIdentity.h"
 #include "Icons.h"
 #include "Pages.h"
 #include "PeerChat.h"
+#include "ChatPanel.h"
 #include "PlatformPermissions.h"
 #include "ServerConfig.h"
 #include "StreamToolbar.h"
@@ -35,10 +35,12 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
@@ -282,7 +284,33 @@ MainWindow::MainWindow(QWidget *parent)
     resize(740, 540);
     setMinimumSize(620, 440);
 
-    auto *root = new QHBoxLayout(this);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    // ---------- 主窗口顶栏：品牌 + 互传入口（聊天面板从顶栏下方下拉展开） ----------
+    m_topBar = new QFrame;
+    m_topBar->setObjectName(QStringLiteral("topBar"));
+    m_topBar->setFixedHeight(46);
+    auto *tbLay = new QHBoxLayout(m_topBar);
+    tbLay->setContentsMargins(18, 0, 12, 0);
+    tbLay->setSpacing(8);
+    auto *brand = new QLabel(QStringLiteral("Starlingdesk"));
+    brand->setObjectName(QStringLiteral("brand"));
+    tbLay->addWidget(brand);
+    tbLay->addStretch(1);
+    m_topChatBtn = new QPushButton(QStringLiteral("互传"));
+    m_topChatBtn->setObjectName(QStringLiteral("topChatBtn"));
+    m_topChatBtn->setCursor(Qt::PointingHandCursor);
+    m_topChatBtn->setFixedHeight(30);
+    m_topChatBtn->setIconSize(QSize(16, 16));
+    m_topChatBtn->setFocusPolicy(Qt::NoFocus);
+    m_topChatBtn->setToolTip(QStringLiteral("聊天与文件互传"));
+    m_topChatBtn->setVisible(false);
+    tbLay->addWidget(m_topChatBtn);
+    outer->addWidget(m_topBar);
+
+    auto *root = new QHBoxLayout;
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
@@ -351,6 +379,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_pages->addWidget(m_settingsPage); // 2
     m_pages->addWidget(m_authPage);     // 3
     root->addWidget(m_pages, 1);
+    outer->addLayout(root, 1);
 
     // 导航连接
     connect(m_navDevices, &QPushButton::clicked, this, [this] { switchPage(kDevicesIdx); });
@@ -438,18 +467,44 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_host, &SunshineHost::changed, this, &MainWindow::refresh);
 
-    // 同账号 P2P 聊天/文件互传服务 + 桌面靠边聊天抽屉 + 远控顶栏快捷条
+    // 同账号 P2P 聊天/文件互传服务 + 桌面顶栏聊天下拉 + 远控顶栏快捷条
     m_chat = new PeerChat(this);
-    m_chatDrawer = new ChatDrawer(m_chat);
     m_streamToolbar = new StreamToolbar;
     m_streamToolbar->setChat(m_chat);
-    connect(m_settingsPage, &SettingsPage::chatDrawerEnabledChanged, this, [this](bool on) {
-        if (m_chatDrawer)
-            m_chatDrawer->setEnabledByUser(on);
+
+    m_chatUserEnabled = QSettings().value(QStringLiteral("ui/chatDrawerEnabled"), true).toBool();
+    m_chatPopup = new QWidget(this);
+    m_chatPopup->setObjectName(QStringLiteral("topChatPopup"));
+    m_chatPopup->setVisible(false);
+    auto *popLay = new QVBoxLayout(m_chatPopup);
+    popLay->setContentsMargins(0, 0, 0, 0);
+    popLay->setSpacing(0);
+    m_topChatPanel = new ChatPanel(m_chatPopup);
+    m_topChatPanel->setChat(m_chat);
+    m_topChatPanel->setCloseButtonVisible(true);
+    popLay->addWidget(m_topChatPanel);
+    connect(m_topChatBtn, &QPushButton::clicked, this, &MainWindow::toggleChatPopup);
+    connect(m_topChatPanel, &ChatPanel::closeRequested, this, [this] { setChatPopupVisible(false); });
+    connect(m_topChatPanel, &ChatPanel::unreadChanged, this, [this](bool unread) {
+        m_topChatUnread = unread;
+        updateTopChatButton();
     });
-    connect(m_settingsPage, &SettingsPage::hideDrawerInFullscreenChanged, this, [this](bool on) {
-        if (m_chatDrawer)
-            m_chatDrawer->setHideInFullscreenGame(on);
+    connect(m_topChatPanel, &ChatPanel::attentionRequested, this, [this] {
+        // 对方请求发送大文件时，把主窗口与顶栏聊天面板露出来提醒确认
+        if (!m_chatAvailable || !m_chatUserEnabled)
+            return;
+        if (m_streamToolbar && m_streamToolbar->isAttached())
+            return;
+        showNormal();
+        raise();
+        activateWindow();
+        setChatPopupVisible(true);
+    });
+    connect(m_settingsPage, &SettingsPage::chatDrawerEnabledChanged, this, [this](bool on) {
+        m_chatUserEnabled = on;
+        if (!on)
+            setChatPopupVisible(false);
+        updateTopChatButton();
     });
     connect(m_streamToolbar, &StreamToolbar::disconnectRequested, this, [this] {
         if (m_streamProc && m_streamProc->state() != QProcess::NotRunning) {
@@ -467,10 +522,6 @@ MainWindow::MainWindow(QWidget *parent)
         if (m_streamToolbar) {
             m_streamToolbar->detach();
             m_streamToolbar->deleteLater();
-        }
-        if (m_chatDrawer) {
-            m_chatDrawer->hide();
-            m_chatDrawer->deleteLater();
         }
         if (m_chat)
             m_chat->stop();
@@ -506,6 +557,7 @@ MainWindow::MainWindow(QWidget *parent)
 #endif
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {
         updateNavIcons();
+        updateTopChatButton();
     });
     updateNavIcons();
     switchPage(kAuthIdx);
@@ -522,10 +574,100 @@ void MainWindow::switchPage(int index)
 {
     m_pages->setCurrentIndex(index);
     m_sidebar->setVisible(index != kAuthIdx);
+    if (index == kAuthIdx)
+        setChatPopupVisible(false);
     setActiveProp(m_navDevices, index == kDevicesIdx);
     setActiveProp(m_navHost, index == kHostIdx);
     setActiveProp(m_navSettings, index == kSettingsIdx);
     updateNavIcons();
+}
+
+void MainWindow::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    positionChatPopup();
+}
+
+void MainWindow::setChatAvailable(bool available)
+{
+    if (m_chatAvailable == available)
+        return;
+    m_chatAvailable = available;
+    if (!available)
+        setChatPopupVisible(false);
+    updateTopChatButton();
+}
+
+void MainWindow::updateTopChatButton()
+{
+    if (!m_topChatBtn)
+        return;
+    const bool show = m_chatAvailable && m_chatUserEnabled;
+    m_topChatBtn->setVisible(show);
+    const bool open = m_chatPopup && m_chatPopup->isVisible();
+    setActiveProp(m_topChatBtn, open);
+
+    const bool dark = ThemeManager::instance().isDark();
+    const QColor accent = dark ? QColor(QStringLiteral("#7aa3ff"))
+                               : QColor(QStringLiteral("#2563eb"));
+    const QColor muted = dark ? QColor(QStringLiteral("#8b93a1"))
+                              : QColor(QStringLiteral("#666e7d"));
+    const QColor color = open ? accent : muted;
+    const bool unread = m_topChatUnread && !open;
+    m_topChatBtn->setIcon(Icons::render(16, color, [unread, dark](QPainter &p, qreal) {
+        QPainterPath path;
+        path.addRoundedRect(QRectF(1.7, 2.3, 12.6, 9.4), 3.2, 3.2);
+        p.drawPath(path);
+        p.drawLine(QPointF(5.2, 11.5), QPointF(3.9, 14.2));
+        p.drawLine(QPointF(3.9, 14.2), QPointF(7.8, 11.6));
+        if (unread) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(dark ? QColor(QStringLiteral("#f87171"))
+                            : QColor(QStringLiteral("#dc2626")));
+            p.drawEllipse(QPointF(12.9, 3.0), 2.3, 2.3);
+        }
+    }));
+    m_topChatBtn->setIconSize(QSize(16, 16));
+}
+
+void MainWindow::toggleChatPopup()
+{
+    if (!m_chatPopup)
+        return;
+    setChatPopupVisible(!m_chatPopup->isVisible());
+}
+
+void MainWindow::setChatPopupVisible(bool visible)
+{
+    if (!m_chatPopup || !m_topChatPanel)
+        return;
+    if (visible) {
+        if (!m_chatAvailable || !m_chatUserEnabled)
+            return;
+        positionChatPopup();
+        m_chatPopup->show();
+        m_chatPopup->raise();
+        m_topChatPanel->clearUnread();
+        m_topChatUnread = false;
+        m_topChatPanel->scrollToLatest();
+        m_topChatPanel->focusInput();
+    } else if (m_chatPopup->isVisible()) {
+        m_chatPopup->hide();
+    }
+    updateTopChatButton();
+}
+
+void MainWindow::positionChatPopup()
+{
+    if (!m_chatPopup || !m_topBar)
+        return;
+    const int margin = 12;
+    const int gap = 6;
+    const int w = qMin(392, qMax(300, width() - margin * 2));
+    const int top = m_topBar->geometry().bottom() + gap;
+    const int h = qMax(280, height() - top - margin);
+    const int x = qMax(margin, width() - margin - w);
+    m_chatPopup->setGeometry(x, top, w, h);
 }
 
 void MainWindow::updateNavIcons()
@@ -649,6 +791,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
     }
 
     if (!st.ok) {
+        setChatAvailable(false);
         m_devicesPage->clearDevices();
         m_devices.clear();
         m_lastSignature.clear();
@@ -674,8 +817,7 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_navDevices->setBadge(QString());
         if (m_chat)
             m_chat->stop();
-        if (m_chatDrawer)
-            m_chatDrawer->setSessionActive(false);
+        setChatAvailable(false);
         switchPage(kAuthIdx);
         return;
     }
@@ -697,10 +839,9 @@ void MainWindow::onTailnetRefreshed(const TailnetState &st)
         m_chat->setSelfInfo(st.selfHost, st.selfIp);
         m_chat->start();
     }
-    if (m_chatDrawer) {
-        m_chatDrawer->setDevices(st.devices);
-        m_chatDrawer->setSessionActive(running);
-    }
+    if (m_topChatPanel)
+        m_topChatPanel->setDevices(st.devices);
+    setChatAvailable(running);
     if (m_streamToolbar)
         m_streamToolbar->setDevices(st.devices);
     if (running && m_identity)
@@ -853,7 +994,7 @@ void MainWindow::launchStream(const QString &ip)
     proc->setProgram(moonlight);
     // 便携模式：cwd 下有 portable.dat 时配置写到 cwd，绝不碰用户系统里的官方 Moonlight
     proc->setWorkingDirectory(m_identity->moonlightDir());
-    // 全屏改用 borderless（无边框全屏），保证远控顶栏快捷条与侧边聊天抽屉不被独占全屏遮挡
+    // 全屏改用 borderless（无边框全屏），保证远控顶栏快捷条与顶栏聊天面板不被独占全屏遮挡
     QStringList args{QStringLiteral("stream"), ip, QStringLiteral("Desktop"),
                      QStringLiteral("--resolution"),
                      QStringLiteral("%1x%2").arg(prof.width).arg(prof.height),
@@ -875,10 +1016,7 @@ void MainWindow::launchStream(const QString &ip)
             output->remove(0, output->size() - 4096);
     });
     connect(proc, &QProcess::started, this, [this, proc, targetName, screen] {
-        if (m_chatDrawer) {
-            m_chatDrawer->setActiveStreamPid(proc->processId());
-            m_chatDrawer->setStreamActive(true);
-        }
+        setChatPopupVisible(false);
         if (m_streamToolbar)
             m_streamToolbar->attachToStream(proc->processId(), targetName, screen);
     });
@@ -886,10 +1024,6 @@ void MainWindow::launchStream(const QString &ip)
         if (e == QProcess::FailedToStart) {
             if (m_streamToolbar)
                 m_streamToolbar->detach();
-            if (m_chatDrawer) {
-                m_chatDrawer->setActiveStreamPid(0);
-                m_chatDrawer->setStreamActive(false);
-            }
             m_devicesPage->setStatus(QStringLiteral("串流组件启动失败"));
         }
     });
@@ -901,10 +1035,6 @@ void MainWindow::launchStream(const QString &ip)
             m_streamProc = nullptr;
         if (m_streamToolbar)
             m_streamToolbar->detach();
-        if (m_chatDrawer) {
-            m_chatDrawer->setActiveStreamPid(0);
-            m_chatDrawer->setStreamActive(false);
-        }
         proc->deleteLater();
         if (userStopped || code == 0 || status == QProcess::CrashExit) {
             m_devicesPage->setStatus(QString());
@@ -975,12 +1105,19 @@ void MainWindow::setupTray()
         activateWindow();
         ThemeManager::instance().applyToWindow(this);
     });
-    QAction *chatAct = menu->addAction(QStringLiteral("侧边聊天与文件互传"));
+    QAction *chatAct = menu->addAction(QStringLiteral("聊天与文件互传"));
     connect(chatAct, &QAction::triggered, this, [this] {
-        if (m_streamToolbar && m_streamToolbar->isAttached())
+        if (m_streamToolbar && m_streamToolbar->isAttached()) {
             m_streamToolbar->toggleChat();
-        else if (m_chatDrawer)
-            m_chatDrawer->toggleExpanded();
+            return;
+        }
+        if (!m_chatAvailable || !m_chatUserEnabled)
+            return;
+        showNormal();
+        raise();
+        activateWindow();
+        ThemeManager::instance().applyToWindow(this);
+        toggleChatPopup();
     });
     QAction *settingsAct = menu->addAction(QStringLiteral("设置"));
     connect(settingsAct, &QAction::triggered, this, [this] {
@@ -1025,6 +1162,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
     // 默认收进托盘，被控端保持在线；托盘“退出”或 Ctrl+Q 才是真正的退出
     const bool trayOnClose = QSettings().value(QStringLiteral("ui/trayOnClose"), true).toBool();
     if (!m_quitting && trayOnClose && m_tray && QSystemTrayIcon::isSystemTrayAvailable()) {
+        setChatPopupVisible(false);
         hide();
         e->ignore();
         return;

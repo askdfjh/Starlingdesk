@@ -93,7 +93,6 @@ public:
 signals:
     void switchServerRequested();
     void chatDrawerEnabledChanged(bool enabled);
-    void hideDrawerInFullscreenChanged(bool hide);
 
 private:
     void syncThemeButtons();
@@ -106,7 +105,6 @@ private:
     QPushButton *m_darkBtn = nullptr;
     ToggleSwitch *m_tray = nullptr;
     ToggleSwitch *m_chatDrawer = nullptr;
-    ToggleSwitch *m_hideFullscreen = nullptr;
     QLabel *m_serverValue = nullptr;
     QString m_serverUrl;
 };

@@ -224,6 +224,36 @@ QFrame#sidebar {
     background-color: @sidebar@;
     border-right: 1px solid @border@;
 }
+QFrame#topBar {
+    background-color: @surface@;
+    border: none;
+    border-bottom: 1px solid @border@;
+}
+QLabel#brand {
+    color: @text@;
+    font-size: 13px;
+    font-weight: 700;
+}
+QPushButton#topChatBtn {
+    background: transparent;
+    color: @muted@;
+    border: none;
+    border-radius: 9px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#topChatBtn:hover {
+    background-color: @elevated@;
+    color: @text@;
+}
+QPushButton#topChatBtn[active="true"] {
+    background-color: @accentSoft@;
+    color: @accentText@;
+}
+QWidget#topChatPopup {
+    background: transparent;
+}
 QFrame#card {
     background-color: @surface@;
     border: 1px solid @border@;

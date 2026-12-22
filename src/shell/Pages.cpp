@@ -376,7 +376,7 @@ HostPage::HostPage(QWidget *parent)
     auto *mnTitle = new QLabel(QStringLiteral("macOS 端当前为控制端模式"));
     mnTitle->setObjectName(QStringLiteral("tag"));
     auto *mnDesc = new QLabel(QStringLiteral(
-        "你可以直接远程控制同账号下的 Windows / Linux 设备，并使用侧边聊天、大文件互传与远控顶栏快捷条；"
+        "你可以直接远程控制同账号下的 Windows / Linux 设备，并使用聊天与大文件互传、远控顶栏快捷条；"
         "macOS 本机被控功能暂未开放。"));
     mnDesc->setObjectName(QStringLiteral("dim"));
     mnDesc->setWordWrap(true);
@@ -666,22 +666,14 @@ SettingsPage::SettingsPage(QWidget *parent)
     });
     addRow(QStringLiteral("关闭窗口最小化到托盘"), m_tray, true);
 
-    // 桌面靠边聊天抽屉与全屏游戏自动隐藏
+    // 主窗口顶栏的「互传」入口（沿用旧的 chatDrawerEnabled 键，升级后保持原开关状态）
     m_chatDrawer = new ToggleSwitch;
     m_chatDrawer->setChecked(QSettings().value(QStringLiteral("ui/chatDrawerEnabled"), true).toBool());
     connect(m_chatDrawer, &QAbstractButton::toggled, this, [this](bool on) {
         QSettings().setValue(QStringLiteral("ui/chatDrawerEnabled"), on);
         emit chatDrawerEnabledChanged(on);
     });
-    addRow(QStringLiteral("桌面侧边聊天与文件互传（非远控时）"), m_chatDrawer, true);
-
-    m_hideFullscreen = new ToggleSwitch;
-    m_hideFullscreen->setChecked(QSettings().value(QStringLiteral("ui/hideDrawerInFullscreen"), true).toBool());
-    connect(m_hideFullscreen, &QAbstractButton::toggled, this, [this](bool on) {
-        QSettings().setValue(QStringLiteral("ui/hideDrawerInFullscreen"), on);
-        emit hideDrawerInFullscreenChanged(on);
-    });
-    addRow(QStringLiteral("全屏游戏时自动隐藏侧边抽屉"), m_hideFullscreen, true);
+    addRow(QStringLiteral("桌面顶栏互传入口（非远控时）"), m_chatDrawer, true);
 
     // 硬件解码
     auto *dec = new QLabel(QStringLiteral("%1 · 自动").arg(platformEncoderLabel()));

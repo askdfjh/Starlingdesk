@@ -32,8 +32,6 @@ add_executable(starlingdesk WIN32 MACOSX_BUNDLE
     PeerChat.h
     ChatPanel.cpp
     ChatPanel.h
-    ChatDrawer.cpp
-    ChatDrawer.h
     StreamToolbar.cpp
     StreamToolbar.h
 )
