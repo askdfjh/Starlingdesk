@@ -296,7 +296,7 @@ QString PeerChat::sendImageData(const QString &peerIp, const QString &peerHost,
     }
 
     if (pngData.size() > kAutoImageLimitBytes)
-        return sendFileOffer(peerIp, peerHost, localCopy);
+        return sendFile(peerIp, peerHost, localCopy);
 
     const QString id = QUuid::createUuid().toString(QUuid::Id128);
     const QString nonce = QUuid::createUuid().toString(QUuid::Id128);
@@ -326,6 +326,56 @@ QString PeerChat::sendImageData(const QString &peerIp, const QString &peerHost,
     meta.insert(QStringLiteral("ts"), ts);
 
     sendControlFrame(peerIp, meta, pngData, id);
+    appendHistory(msg);
+    return id;
+}
+
+QString PeerChat::sendFile(const QString &peerIp, const QString &peerHost, const QString &filePath)
+{
+    const QFileInfo fi(filePath);
+    if (peerIp.isEmpty() || pairKey().isEmpty() || !fi.exists() || !fi.isFile())
+        return {};
+    if (fi.size() > kAutoFileLimitBytes)
+        return sendFileOffer(peerIp, peerHost, filePath);
+
+    QFile f(fi.absoluteFilePath());
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    const QByteArray data = f.readAll();
+    if (data.size() > kAutoFileLimitBytes)
+        return sendFileOffer(peerIp, peerHost, filePath);
+
+    const QString id = QUuid::createUuid().toString(QUuid::Id128);
+    const QString nonce = QUuid::createUuid().toString(QUuid::Id128);
+    const qint64 ts = QDateTime::currentSecsSinceEpoch();
+
+    ChatMessage msg;
+    msg.id = id;
+    msg.peerIp = peerIp;
+    msg.peerHost = peerHost;
+    msg.outgoing = true;
+    msg.kind = ChatMessage::Kind::FileOffer;
+    msg.fileName = fi.fileName();
+    msg.fileSize = data.size();
+    msg.localPath = fi.absoluteFilePath();
+    msg.timestamp = ts;
+    msg.state = ChatMessage::TransferState::Completed;
+    msg.stateDetail = QStringLiteral("发送完成");
+    emit messageAdded(msg);
+
+    QJsonObject meta;
+    meta.insert(QStringLiteral("type"), QStringLiteral("file_direct"));
+    meta.insert(QStringLiteral("id"), id);
+    meta.insert(QStringLiteral("nonce"), nonce);
+    meta.insert(QStringLiteral("auth"), computeAuth(nonce, QStringLiteral("file_direct"), id));
+    meta.insert(QStringLiteral("fromHost"), m_selfHost);
+    meta.insert(QStringLiteral("fromIp"), m_selfIp);
+    meta.insert(QStringLiteral("fileName"), msg.fileName);
+    meta.insert(QStringLiteral("fileSize"), qint64(data.size()));
+    meta.insert(QStringLiteral("payloadLen"), qint64(data.size()));
+    meta.insert(QStringLiteral("ts"), ts);
+
+    sendControlFrame(peerIp, meta, data, id);
     appendHistory(msg);
     return id;
 }
@@ -644,7 +694,8 @@ void PeerChat::onNewConnection()
                     return;
                 }
 
-                if (type == QStringLiteral("image") || type == QStringLiteral("file_data")) {
+                const bool directFile = type == QStringLiteral("file_direct");
+                if (type == QStringLiteral("image") || type == QStringLiteral("file_data") || directFile) {
                     if (type == QStringLiteral("file_data") && !m_incoming.contains(id)) {
                         // 未经用户点击确认接收的文件流，直接拒绝写入磁盘
                         sock->abort();
@@ -700,6 +751,25 @@ void PeerChat::onNewConnection()
                         msg.localPath = st->finalPath;
                         msg.timestamp = st->meta.value(QStringLiteral("ts")).toInteger(
                             QDateTime::currentSecsSinceEpoch());
+                        emit messageAdded(msg);
+                        appendHistory(msg);
+                    } else if (type == QStringLiteral("file_direct")) {
+                        const QString peerIp = st->meta.value(QStringLiteral("fromIp")).toString().isEmpty()
+                            ? cleanRemoteIp(sock->peerAddress())
+                            : st->meta.value(QStringLiteral("fromIp")).toString();
+                        ChatMessage msg;
+                        msg.id = id;
+                        msg.peerIp = peerIp;
+                        msg.peerHost = st->meta.value(QStringLiteral("fromHost")).toString();
+                        msg.outgoing = false;
+                        msg.kind = ChatMessage::Kind::FileOffer;
+                        msg.fileName = QFileInfo(st->finalPath).fileName();
+                        msg.fileSize = st->expectedPayload;
+                        msg.localPath = st->finalPath;
+                        msg.timestamp = st->meta.value(QStringLiteral("ts")).toInteger(
+                            QDateTime::currentSecsSinceEpoch());
+                        msg.state = ChatMessage::TransferState::Completed;
+                        msg.stateDetail = QStringLiteral("接收完成");
                         emit messageAdded(msg);
                         appendHistory(msg);
                     } else {

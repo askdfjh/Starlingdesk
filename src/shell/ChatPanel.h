@@ -18,23 +18,27 @@ class QEvent;
 class QFrame;
 class QLabel;
 class QMenu;
+class QMimeData;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
+class QResizeEvent;
 class QScrollArea;
 class QShowEvent;
 class QToolButton;
 class QVBoxLayout;
 
 // 可复用的聊天 / 文件互传面板：
-// - 既嵌在远控顶栏的下拉层里，也放在主窗口顶栏「互传」按钮的下拉层里
+// - 既嵌在远控 / 被控顶栏的下拉层里，也放在主窗口顶栏「互传」按钮的下拉层里
 // - 聊天记录按日期分段（今天 / 昨天 / 日期），并按对端设备分别持久化
-// - 图片与文件合并为一个「+」按钮；整个面板（含输入框）都接受拖拽文件
+// - 图片与文件合并为一个「+」按钮；整个面板（含输入框、头部、空白区）都接受拖拽并直接发送
+// - 点击图片气泡可放大预览，支持复制 / 用系统程序打开
 class ChatPanel : public QWidget {
     Q_OBJECT
 
 public:
     explicit ChatPanel(QWidget *parent = nullptr);
+    ~ChatPanel() override;
 
     void setChat(PeerChat *chat);
     void setDevices(const QVector<Device> &devices);
@@ -61,6 +65,7 @@ protected:
     void dragLeaveEvent(QDragLeaveEvent *e) override;
     void dropEvent(QDropEvent *e) override;
     void showEvent(QShowEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
 
 private:
     struct BubbleWidgets {
@@ -93,6 +98,10 @@ private:
     void clearPeerUnread(const QString &peerIp);
     void setUnread(bool unread);
     void showNotice(const QString &text);
+    void openLocalFile(const QString &path);
+    void previewImage(const QString &path);
+    void updateInputFocus(bool focused);
+    bool acceptDragPayload(const QMimeData *mime) const;
 
     PeerChat *m_chat = nullptr;
     QLabel *m_title = nullptr;
@@ -101,12 +110,15 @@ private:
     QScrollArea *m_scroll = nullptr;
     QWidget *m_listWrap = nullptr;
     QVBoxLayout *m_msgLayout = nullptr;
-    QLabel *m_emptyHint = nullptr;
+    QWidget *m_emptyHint = nullptr;
+    QLabel *m_emptyTitle = nullptr;
+    QLabel *m_emptySub = nullptr;
     QFrame *m_inputCard = nullptr;
     QPlainTextEdit *m_input = nullptr;
     QToolButton *m_plusBtn = nullptr;
     QMenu *m_plusMenu = nullptr;
     QPushButton *m_sendBtn = nullptr;
+    QWidget *m_dropOverlay = nullptr;
 
     QHash<QString, BubbleWidgets> m_bubbles;
     QVector<Device> m_devices;

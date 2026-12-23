@@ -8,6 +8,7 @@
 
 class DeviceIdentity;
 class QNetworkAccessManager;
+class QNetworkReply;
 class QProcess;
 class QTimer;
 struct PeerDevice;
@@ -26,6 +27,8 @@ public:
 
     bool running() const;
     bool busy() const { return m_busy; }
+    // 当前是否有远端正在观看/控制本机（由 /serverinfo 的 SUNSHINE_SERVER_BUSY 探测）
+    bool activeSession() const { return m_sessionActive; }
     // 异步启停；结果通过 toggleFinished 返回
     void setEnabled(bool on);
     // 同账号设备表变化后更新 named_devices；运行中会重启一次使其生效
@@ -39,6 +42,7 @@ public:
 signals:
     void changed();
     void toggleFinished(bool on, bool ok, const QString &error);
+    void activeSessionChanged(bool active);
 
 private:
     bool ensureCredentials(QString *detail);
@@ -50,6 +54,8 @@ private:
     void stopDeferredRestart();
     void stopSystemServiceAsync(std::function<void()> then);
     void pollPort(int attempt);
+    void pollSession();
+    void setSessionActive(bool active);
     void finishToggle(bool on, bool ok, const QString &error);
     bool hostAlive() const;
 #ifdef Q_OS_WIN
@@ -73,8 +79,11 @@ private:
     DeviceIdentity *m_identity = nullptr;
     QNetworkAccessManager *m_localProbe = nullptr;
     QTimer *m_deferTimer = nullptr;
+    QTimer *m_sessionTimer = nullptr;
+    QNetworkReply *m_sessionProbe = nullptr;
     QString m_lastError;
     bool m_busy = false;
     bool m_portUp = false;
     bool m_pendingRestart = false;
+    bool m_sessionActive = false;
 };

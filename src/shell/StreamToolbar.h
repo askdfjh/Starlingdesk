@@ -30,12 +30,16 @@ public:
     void setChat(PeerChat *chat);
     void setDevices(const QVector<Device> &devices);
     void attachToStream(qint64 moonlightPid, const QString &hostName, QScreen *screen);
+    // 本机被控且有远端正在观看时，在本机屏幕顶部显示「正在被控」快捷条（聊天 / 停止被控）
+    void attachToHost(const QString &hostName, QScreen *screen);
     void detach();
-    bool isAttached() const { return m_streamPid != 0; }
+    bool isAttached() const { return m_streamPid != 0 || m_hostMode; }
+    bool isHostMode() const { return m_hostMode; }
     void toggleChat();
 
 signals:
     void disconnectRequested();
+    void stopHostRequested();
     void screenshotSaved(const QString &path, const QByteArray &pngData);
 
 protected:
@@ -52,6 +56,7 @@ private:
     void showToast(const QString &text, const char *tone);
     void takeScreenshot();
     void sendRemoteShortcut(int winVk);
+    void applyModeUi();
 
     QFrame *m_handle = nullptr;
     QFrame *m_bar = nullptr;
@@ -68,8 +73,11 @@ private:
     ChatPanel *m_chatPanel = nullptr;
     QTimer *m_collapseTimer = nullptr;
     QTimer *m_toastTimer = nullptr;
+    QVector<QWidget *> m_streamOnly;
     QPointer<QScreen> m_screen;
+    QString m_hostName;
     qint64 m_streamPid = 0;
+    bool m_hostMode = false;
     bool m_expanded = false;
     bool m_chatOpen = false;
     bool m_unread = false;

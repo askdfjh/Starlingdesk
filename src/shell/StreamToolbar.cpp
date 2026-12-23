@@ -192,11 +192,12 @@ StreamToolbar::StreamToolbar(QWidget *parent)
     bLay->setContentsMargins(8, 6, 8, 6);
     bLay->setSpacing(2);
 
-    auto addSep = [this, bLay] {
+    auto addSep = [this, bLay]() -> QFrame * {
         auto *sep = new QFrame(m_bar);
         sep->setObjectName(QStringLiteral("streamSep"));
         sep->setFixedSize(1, 18);
         bLay->addWidget(sep);
+        return sep;
     };
 
     m_hostLabel = new QLabel(QStringLiteral("● 远端设备"), m_bar);
@@ -230,14 +231,14 @@ StreamToolbar::StreamToolbar(QWidget *parent)
     m_mon2Btn = makeBtn(QStringLiteral("屏 2"),
                         QStringLiteral("切换被控端显示器 2（快捷键：%1+F2）").arg(modPrefix),
                         QStringLiteral("streamToolBtn"));
-    addSep();
+    QFrame *sep2 = addSep();
     m_fullBtn = makeBtn(QStringLiteral("全屏"),
                         QStringLiteral("切换全屏 / 窗口模式（快捷键：%1+X）").arg(modPrefix),
                         QStringLiteral("streamToolBtn"));
     m_statBtn = makeBtn(QStringLiteral("性能"),
                         QStringLiteral("开关帧率与延迟统计浮层（快捷键：%1+S）").arg(modPrefix),
                         QStringLiteral("streamToolBtn"));
-    addSep();
+    QFrame *sep3 = addSep();
     m_chatBtn = makeBtn(QStringLiteral("聊天"),
                         QStringLiteral("在顶栏下方展开 / 收起聊天与文件互传"),
                         QStringLiteral("streamChatBtn"));
@@ -245,6 +246,7 @@ StreamToolbar::StreamToolbar(QWidget *parent)
     m_quitBtn = makeBtn(QStringLiteral("退出远控"),
                         QStringLiteral("直接结束本次远程控制（快捷键：%1+Q）").arg(modPrefix),
                         QStringLiteral("streamQuitBtn"));
+    m_streamOnly = {m_shotBtn, m_mon1Btn, m_mon2Btn, sep2, m_fullBtn, m_statBtn, sep3};
 
     connect(m_shotBtn, &QPushButton::clicked, this, &StreamToolbar::takeScreenshot);
     connect(m_mon1Btn, &QPushButton::clicked, this, [this] { sendRemoteShortcut(0x70 /* VK_F1 */); });
@@ -252,7 +254,12 @@ StreamToolbar::StreamToolbar(QWidget *parent)
     connect(m_fullBtn, &QPushButton::clicked, this, [this] { sendRemoteShortcut('X'); });
     connect(m_statBtn, &QPushButton::clicked, this, [this] { sendRemoteShortcut('S'); });
     connect(m_chatBtn, &QPushButton::clicked, this, &StreamToolbar::toggleChat);
-    connect(m_quitBtn, &QPushButton::clicked, this, &StreamToolbar::disconnectRequested);
+    connect(m_quitBtn, &QPushButton::clicked, this, [this] {
+        if (m_hostMode)
+            emit stopHostRequested();
+        else
+            emit disconnectRequested();
+    });
 
     root->addWidget(m_bar, 0, Qt::AlignHCenter);
 
@@ -317,7 +324,7 @@ void StreamToolbar::setChat(PeerChat *chat)
     connect(m_chatPanel, &ChatPanel::closeRequested, this, [this] { setChatOpen(false); });
     connect(m_chatPanel, &ChatPanel::attentionRequested, this, [this] {
         // 收到对方文件确认请求时直接展开聊天，避免错过确认
-        if (m_streamPid != 0 && !m_chatOpen)
+        if (isAttached() && !m_chatOpen)
             setChatOpen(true);
     });
 }
@@ -331,9 +338,10 @@ void StreamToolbar::setDevices(const QVector<Device> &devices)
 void StreamToolbar::attachToStream(qint64 moonlightPid, const QString &hostName, QScreen *screen)
 {
     m_streamPid = moonlightPid;
+    m_hostMode = false;
+    m_hostName = hostName.isEmpty() ? QStringLiteral("远端设备") : hostName;
     m_screen = screen ? screen : QGuiApplication::primaryScreen();
-    if (m_hostLabel)
-        m_hostLabel->setText(QStringLiteral("● %1").arg(hostName.isEmpty() ? QStringLiteral("远端设备") : hostName));
+    applyModeUi();
     if (m_chatOpen)
         setChatOpen(false);
     if (m_chatPanel)
@@ -347,6 +355,48 @@ void StreamToolbar::attachToStream(qint64 moonlightPid, const QString &hostName,
     m_collapseTimer->start(3000);
 }
 
+void StreamToolbar::attachToHost(const QString &hostName, QScreen *screen)
+{
+    m_streamPid = 0;
+    m_hostMode = true;
+    m_hostName = hostName;
+    m_screen = screen ? screen : QGuiApplication::primaryScreen();
+    applyModeUi();
+    if (m_chatOpen)
+        setChatOpen(false);
+    if (m_chatPanel)
+        m_chatPanel->clearUnread();
+    m_unread = false;
+    updateChatButton();
+    m_collapseTimer->stop();
+    setExpanded(true);
+    show();
+    raise();
+}
+
+void StreamToolbar::applyModeUi()
+{
+    if (!m_hostLabel || !m_quitBtn)
+        return;
+    if (m_hostMode) {
+        m_hostLabel->setText(QStringLiteral("● 正在被控"));
+        m_quitBtn->setText(QStringLiteral("停止被控"));
+        m_quitBtn->setToolTip(QStringLiteral("断开远程控制并停止本机被控"));
+        if (m_handle)
+            m_handle->setToolTip(QStringLiteral("移入展开被控快捷栏（聊天 / 停止被控）"));
+    } else {
+        m_hostLabel->setText(QStringLiteral("● %1").arg(m_hostName));
+        m_quitBtn->setText(QStringLiteral("退出远控"));
+        m_quitBtn->setToolTip(QStringLiteral("直接结束本次远程控制"));
+        if (m_handle)
+            m_handle->setToolTip(QStringLiteral("移入展开远控快捷栏（截图 / 切屏 / 聊天 / 退出远控）"));
+    }
+    for (QWidget *w : m_streamOnly) {
+        if (w)
+            w->setVisible(!m_hostMode);
+    }
+}
+
 void StreamToolbar::detach()
 {
     m_collapseTimer->stop();
@@ -356,12 +406,13 @@ void StreamToolbar::detach()
     if (m_toast)
         m_toast->setVisible(false);
     m_streamPid = 0;
+    m_hostMode = false;
     hide();
 }
 
 void StreamToolbar::toggleChat()
 {
-    if (m_streamPid == 0)
+    if (!isAttached())
         return;
     setChatOpen(!m_chatOpen);
 }
@@ -375,7 +426,7 @@ void StreamToolbar::enterEvent(QEnterEvent *e)
 
 void StreamToolbar::leaveEvent(QEvent *e)
 {
-    if (!m_chatOpen)
+    if (!m_chatOpen && !m_hostMode)
         m_collapseTimer->start(700);
     QWidget::leaveEvent(e);
 }
@@ -414,7 +465,7 @@ void StreamToolbar::setChatOpen(bool open)
         activateWindow();
         if (m_chatPanel)
             m_chatPanel->focusInput();
-    } else if (m_streamPid != 0 && !underMouse()) {
+    } else if (isAttached() && !m_hostMode && !underMouse()) {
         m_collapseTimer->start(1400);
     }
 }

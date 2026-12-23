@@ -203,6 +203,44 @@ SunshineHost::SunshineHost(QObject *parent)
         }
         checkServerBusy();
     });
+
+    // 轮询本机是否正被远端观看/控制，用于在被控端屏幕顶部显示「正在被控」快捷条
+    m_sessionTimer = new QTimer(this);
+    m_sessionTimer->setInterval(2000);
+    connect(m_sessionTimer, &QTimer::timeout, this, &SunshineHost::pollSession);
+    m_sessionTimer->start();
+}
+
+void SunshineHost::pollSession()
+{
+    if (!running()) {
+        setSessionActive(false);
+        return;
+    }
+    if (m_sessionProbe)
+        return;
+    if (!m_localProbe)
+        m_localProbe = privateNetworkManager(this);
+    QNetworkRequest req(QUrl(QStringLiteral("http://127.0.0.1:47989/serverinfo")));
+    req.setTransferTimeout(1200);
+    QNetworkReply *reply = m_localProbe->get(req);
+    m_sessionProbe = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (m_sessionProbe == reply)
+            m_sessionProbe = nullptr;
+        reply->deleteLater();
+        const bool busy = reply->error() == QNetworkReply::NoError
+            && reply->readAll().contains("SUNSHINE_SERVER_BUSY");
+        setSessionActive(running() && !m_busy && busy);
+    });
+}
+
+void SunshineHost::setSessionActive(bool active)
+{
+    if (m_sessionActive == active)
+        return;
+    m_sessionActive = active;
+    emit activeSessionChanged(active);
 }
 
 SunshineHost::~SunshineHost()
@@ -698,6 +736,7 @@ bool SunshineHost::startHost(QString *detail)
 void SunshineHost::stopHost()
 {
     stopDeferredRestart();
+    setSessionActive(false);
 #ifdef Q_OS_WIN
     if (m_winProc) {
         if (m_procWatch)

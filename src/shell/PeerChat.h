@@ -48,6 +48,8 @@ class PeerChat : public QObject {
 public:
     static constexpr quint16 kPort = 47995;
     static constexpr qint64 kAutoImageLimitBytes = 10LL * 1024 * 1024;
+    // 该大小以内的普通文件拖入即直接发送，超过时才走对方确认流程
+    static constexpr qint64 kAutoFileLimitBytes = 20LL * 1024 * 1024;
 
     explicit PeerChat(QObject *parent = nullptr);
     ~PeerChat() override;
@@ -55,6 +57,7 @@ public:
     bool start();
     void stop();
     void setSelfInfo(const QString &host, const QString &ip);
+    QString selfIp() const { return m_selfIp; }
 
     static QString defaultDownloadDir();
     static QString formatSize(qint64 bytes);
@@ -65,6 +68,8 @@ public:
     QString sendImage(const QString &peerIp, const QString &peerHost, const QString &filePath);
     QString sendImageData(const QString &peerIp, const QString &peerHost,
                           const QByteArray &pngData, const QString &suggestedName);
+    // 发送文件：<=20MB 直接以 file_direct 一次送达；更大的先发确认请求
+    QString sendFile(const QString &peerIp, const QString &peerHost, const QString &filePath);
     // 发送文件（始终先向对方发出确认请求，对方点击接收后才开始传输）
     QString sendFileOffer(const QString &peerIp, const QString &peerHost, const QString &filePath);
 

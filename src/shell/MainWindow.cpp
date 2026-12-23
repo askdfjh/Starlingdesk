@@ -51,6 +51,7 @@
 #include <QStyle>
 #include <QStyleOptionButton>
 #include <QStylePainter>
+#include <QSysInfo>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
@@ -514,6 +515,25 @@ MainWindow::MainWindow(QWidget *parent)
                 if (m_streamProc && m_streamProc->state() != QProcess::NotRunning)
                     m_streamProc->kill();
             });
+        }
+    });
+    connect(m_streamToolbar, &StreamToolbar::stopHostRequested, this, [this] {
+        // 被控快捷条上的「停止被控」：停止 Sunshine 并断开当前远程控制
+        onAllowToggled(false);
+    });
+    // 本机被远端观看/控制时，在屏幕顶部弹出「正在被控」快捷条
+    connect(m_host, &SunshineHost::activeSessionChanged, this, [this](bool active) {
+        if (!m_streamToolbar)
+            return;
+        if (active) {
+            if (!m_streamToolbar->isAttached()) {
+                QScreen *scr = (windowHandle() && windowHandle()->screen())
+                    ? windowHandle()->screen()
+                    : QGuiApplication::primaryScreen();
+                m_streamToolbar->attachToHost(QSysInfo::machineHostName(), scr);
+            }
+        } else if (m_streamToolbar->isHostMode()) {
+            m_streamToolbar->detach();
         }
     });
 
@@ -1035,6 +1055,13 @@ void MainWindow::launchStream(const QString &ip)
             m_streamProc = nullptr;
         if (m_streamToolbar)
             m_streamToolbar->detach();
+        // 若本机恰好正在被控，串流结束后恢复被控端快捷条
+        if (m_host && m_host->activeSession() && m_streamToolbar) {
+            QScreen *scr = (windowHandle() && windowHandle()->screen())
+                ? windowHandle()->screen()
+                : QGuiApplication::primaryScreen();
+            m_streamToolbar->attachToHost(QSysInfo::machineHostName(), scr);
+        }
         proc->deleteLater();
         if (userStopped || code == 0 || status == QProcess::CrashExit) {
             m_devicesPage->setStatus(QString());
