@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QVector>
@@ -75,4 +76,5 @@ private:
     QString m_token;
     bool m_syncing = false;
     QElapsedTimer m_clock;
+    QHash<QString, QByteArray> m_moonlightHashes;
 };

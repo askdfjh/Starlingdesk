@@ -9,9 +9,11 @@
 
 #include <functional>
 
+class QJsonObject;
 class QNetworkAccessManager;
 class QProcess;
 class QTimer;
+class TailnetLocalClient;
 
 struct Device {
     QString host;
@@ -73,6 +75,7 @@ signals:
 
 private:
     void startStatusProbe(bool firstProbe);
+    void startStatusProbeCli(bool firstProbe);
     void handleStatus(const QByteArray &json);
     void emitError(const QString &message);
     bool launchDaemon();
@@ -80,11 +83,14 @@ private:
     void pokeDirect(const QString &ip);
     void measureLatency(const QString &ip);
     QString socketPath() const;
+    QString activeSocketPath() const;
+    QString localApiSocketPath() const;
     static QString dedicatedSocket();
     QString statePath() const;
     QStringList cliArgs(const QStringList &args) const;
     void authRequest(const QString &path, const QByteArray &body,
                      const std::function<void(int code, const QByteArray &reply)> &onDone);
+    bool applyLoginCredentials(const QString &user, const QJsonObject &obj);
     void tryLogin(const QString &user, const QString &password);
     void registerAccount(const QString &user, const QString &password);
     void runUp(const QString &server, const QString &authkey);
@@ -110,10 +116,12 @@ private:
     QHash<QString, qint64> m_latencyAt;
     QStringList m_pinging;
     QNetworkAccessManager *m_auth = nullptr;
+    TailnetLocalClient *m_localApi = nullptr;
     QProcess *m_daemonProc = nullptr;
     QProcess *m_loginProc = nullptr;
     QProcess *m_statusProc = nullptr;
     QTimer *m_statusTimer = nullptr;
+    bool m_localFetching = false;
     bool m_statusTimedOut = false;
     bool m_daemonPolling = false;
 };

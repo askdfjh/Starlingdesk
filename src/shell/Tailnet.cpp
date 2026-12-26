@@ -1,6 +1,7 @@
 #include "Tailnet.h"
 
 #include "ServerConfig.h"
+#include "TailnetLocalClient.h"
 
 #include <algorithm>
 #include <QCoreApplication>
@@ -125,6 +126,11 @@ Tailnet::Tailnet(QObject *parent)
     // 换机器/AI 部署时可能把 server.conf 放在程序旁边，首次启动自动接管到配置目录
     ServerConfig::importBundledServerConfig();
 
+    m_localApi = new TailnetLocalClient(this);
+    connect(m_localApi, &TailnetLocalClient::ipnChanged, this, [this] {
+        requestRefresh();
+    });
+
     m_statusTimer = new QTimer(this);
     m_statusTimer->setSingleShot(true);
     connect(m_statusTimer, &QTimer::timeout, this, [this] {
@@ -162,10 +168,30 @@ QString Tailnet::dedicatedSocket()
 #endif
 }
 
+QString Tailnet::activeSocketPath() const
+{
+    return m_bundled ? socketPath() : dedicatedSocket();
+}
+
+QString Tailnet::localApiSocketPath() const
+{
+    if (m_bundled)
+        return socketPath();
+#ifdef Q_OS_WIN
+    // Windows 安装版网络层以系统服务 Starling 运行，默认命名管道与 third_party/tailscale/paths/paths.go 一致
+    return QStringLiteral("\\\\.\\pipe\\ProtectedPrefix\\Administrators\\Starling\\tailscaled");
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("/var/run/tailscaled.socket");
+#else
+    const QString s = dedicatedSocket();
+    return s.isEmpty() ? QStringLiteral("/var/run/tailscale/tailscaled.sock") : s;
+#endif
+}
+
 QStringList Tailnet::cliArgs(const QStringList &args) const
 {
     QStringList all;
-    const QString sock = m_bundled ? socketPath() : dedicatedSocket();
+    const QString sock = activeSocketPath();
     if (!sock.isEmpty())
         all << QStringLiteral("--socket=") + sock;
     all << args;
@@ -228,13 +254,15 @@ void Tailnet::pollDaemon(int attempt)
         startStatusProbe(false);
         return;
     }
-    if (!m_daemonProc || attempt >= 40) {
+    if (!m_daemonProc || attempt >= 60) {
         m_daemonPolling = false;
         emitError(QStringLiteral("网络层未能启动"));
         return;
     }
-    QTimer::singleShot(150, this, [this, attempt] {
-        if (m_statusProc) {
+    // 渐进退避轮询管道就绪（25ms -> 50ms -> 120ms），降低冷启动等待延迟
+    const int delayMs = (attempt < 2) ? 25 : (attempt < 6) ? 50 : 120;
+    QTimer::singleShot(delayMs, this, [this, attempt] {
+        if (m_statusProc || m_localFetching) {
             m_daemonPolling = false;
             return;
         }
@@ -245,6 +273,9 @@ void Tailnet::pollDaemon(int attempt)
 void Tailnet::shutdown()
 {
     m_statusTimer->stop();
+    if (m_localApi)
+        m_localApi->stopWatch();
+    m_localFetching = false;
     if (m_statusProc) {
         m_statusProc->kill();
         m_statusProc->deleteLater();
@@ -340,6 +371,41 @@ void Tailnet::requestRefresh()
 }
 
 void Tailnet::startStatusProbe(bool firstProbe)
+{
+    if (m_statusProc || m_localFetching)
+        return;
+
+    // 优先走 LocalAPI 管道直连（含首次冷启动探测），零子进程开销并自动挂载 watch-ipn-bus 事件推送
+    const QString sock = localApiSocketPath();
+    if (!sock.isEmpty() && m_localApi) {
+        m_localFetching = true;
+        m_localApi->setSocketPath(sock);
+        if (!firstProbe)
+            m_localApi->startWatch();
+        const qint64 t0 = QDateTime::currentMSecsSinceEpoch();
+        m_localApi->fetchStatus([this, firstProbe, t0](bool ok, const QByteArray &out) {
+            m_localFetching = false;
+            if (ok && QJsonDocument::fromJson(out).isObject()) {
+                if (firstProbe) {
+                    m_probed = true;
+                    m_bundled = false;
+                    m_localApi->startWatch();
+                }
+                const qint64 ms = QDateTime::currentMSecsSinceEpoch() - t0;
+                if (ms > 50)
+                    qInfo().noquote() << QStringLiteral("[perf] LocalAPI status elapsed=%1ms").arg(ms);
+                handleStatus(out);
+                return;
+            }
+            // LocalAPI 临时不可用时无缝回退 CLI 探测
+            startStatusProbeCli(firstProbe);
+        });
+        return;
+    }
+    startStatusProbeCli(firstProbe);
+}
+
+void Tailnet::startStatusProbeCli(bool firstProbe)
 {
     if (m_statusProc)
         return;
@@ -475,20 +541,47 @@ void Tailnet::emitError(const QString &message)
 
 void Tailnet::pokeDirect(const QString &ip)
 {
-    // 走中继时主动发一次 ping，触发双方重新打洞；同一对端 45 秒最多一次
+    // 走中继时主动发一次 disco ping 触发双方打洞；同一对端 45 秒最多一次
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (ip.isEmpty() || now - m_poked.value(ip, 0) < 45000)
         return;
     m_poked.insert(ip, now);
 
-    QProcess::startDetached(m_cli, cliArgs({QStringLiteral("ping"), QStringLiteral("-c"),
-                                           QStringLiteral("1"), ip}));
+    const QString sock = localApiSocketPath();
+    if (!sock.isEmpty() && m_localApi) {
+        m_localApi->setSocketPath(sock);
+        m_localApi->pingDisco(ip, [this, ip](bool ok, int ms, bool) {
+            if (ok && ms >= 0) {
+                m_latency.insert(ip, ms);
+                m_latencyAt.insert(ip, QDateTime::currentMSecsSinceEpoch());
+            }
+        });
+        return;
+    }
+    if (m_cli.isEmpty())
+        return;
+    auto *proc = new QProcess(this);
+    proc->setProgram(m_cli);
+    proc->setArguments(cliArgs({QStringLiteral("ping"), QStringLiteral("-c"),
+                                QStringLiteral("1"), ip}));
+    auto *timer = new QTimer(proc);
+    timer->setSingleShot(true);
+    timer->setInterval(6000);
+    connect(timer, &QTimer::timeout, proc, &QProcess::kill);
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [proc](int, QProcess::ExitStatus) { proc->deleteLater(); });
+    connect(proc, &QProcess::errorOccurred, this, [proc](QProcess::ProcessError) {
+        proc->deleteLater();
+    });
+    proc->start();
+    timer->start();
 }
+
 
 void Tailnet::measureLatency(const QString &ip)
 {
-    // 每个在线设备 60 秒测一次延迟，结果只用于设备卡片上的“直连/中继 · 18ms”提示
-    if (ip.isEmpty() || m_cli.isEmpty() || m_pinging.contains(ip))
+    // 每个在线设备 60 秒测一次延迟，优先走 LocalAPI disco ping（同时保活直连打洞且零子进程开销）
+    if (ip.isEmpty() || m_pinging.contains(ip))
         return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - m_latencyAt.value(ip, 0) < 60000)
@@ -496,6 +589,20 @@ void Tailnet::measureLatency(const QString &ip)
     m_latencyAt.insert(ip, now);
     m_pinging.append(ip);
 
+    const QString sock = localApiSocketPath();
+    if (!sock.isEmpty() && m_localApi) {
+        m_localApi->setSocketPath(sock);
+        m_localApi->pingDisco(ip, [this, ip](bool ok, int ms, bool) {
+            m_pinging.removeAll(ip);
+            if (ok && ms >= 0)
+                m_latency.insert(ip, ms);
+        });
+        return;
+    }
+    if (m_cli.isEmpty()) {
+        m_pinging.removeAll(ip);
+        return;
+    }
     auto *proc = new QProcess(this);
     proc->setProgram(m_cli);
     proc->setArguments(cliArgs({QStringLiteral("ping"), QStringLiteral("-c"),
@@ -579,6 +686,39 @@ void Tailnet::authRequest(const QString &path, const QByteArray &body,
     });
 }
 
+bool Tailnet::applyLoginCredentials(const QString &user, const QJsonObject &obj)
+{
+    const QString server = obj.value(QStringLiteral("server")).toString();
+    const QString key = obj.value(QStringLiteral("authkey")).toString();
+    if (server.isEmpty() || key.isEmpty())
+        return false;
+    QSettings settings;
+    settings.setValue(QStringLiteral("account/username"), user);
+    // 配对口令随登录下发（同账号共享），本机落盘供被控端与自动配对使用
+    const QString pair = obj.value(QStringLiteral("pairkey")).toString();
+    if (!pair.isEmpty()) {
+        settings.setValue(QStringLiteral("account/pairkey"), pair);
+        settings.setValue(QStringLiteral("account/pairkey_user"), user);
+    } else {
+        settings.remove(QStringLiteral("account/pairkey"));
+        settings.remove(QStringLiteral("account/pairkey_user"));
+    }
+    // 设备公钥同步的会话凭证；重启后用同一账号仍可继续同步
+    const QString token = obj.value(QStringLiteral("token")).toString();
+    if (!token.isEmpty()) {
+        settings.setValue(QStringLiteral("account/token"), token);
+        settings.setValue(QStringLiteral("account/token_user"), user);
+    } else {
+        settings.remove(QStringLiteral("account/token"));
+        settings.remove(QStringLiteral("account/token_user"));
+    }
+    settings.sync();
+    QFile::setPermissions(settings.fileName(),
+                          QFile::ReadOwner | QFile::WriteOwner);
+    runUp(server, key);
+    return true;
+}
+
 void Tailnet::tryLogin(const QString &user, const QString &password)
 {
     QJsonObject body;
@@ -589,37 +729,10 @@ void Tailnet::tryLogin(const QString &user, const QString &password)
                 [this, user](int code, const QByteArray &data) {
         if (code == 200) {
             const QJsonObject obj = QJsonDocument::fromJson(data).object();
-            const QString server = obj.value(QStringLiteral("server")).toString();
-            const QString key = obj.value(QStringLiteral("authkey")).toString();
-            if (server.isEmpty() || key.isEmpty()) {
+            if (!applyLoginCredentials(user, obj)) {
                 m_loggingIn = false;
                 emit loginFinished(false, QStringLiteral("账号服务返回数据不完整"));
-                return;
             }
-            QSettings settings;
-            settings.setValue(QStringLiteral("account/username"), user);
-            // 配对口令随登录下发（同账号共享），本机落盘供被控端与自动配对使用
-            const QString pair = obj.value(QStringLiteral("pairkey")).toString();
-            if (!pair.isEmpty()) {
-                settings.setValue(QStringLiteral("account/pairkey"), pair);
-                settings.setValue(QStringLiteral("account/pairkey_user"), user);
-            } else {
-                settings.remove(QStringLiteral("account/pairkey"));
-                settings.remove(QStringLiteral("account/pairkey_user"));
-            }
-            // 设备公钥同步的会话凭证；重启后用同一账号仍可继续同步
-            const QString token = obj.value(QStringLiteral("token")).toString();
-            if (!token.isEmpty()) {
-                settings.setValue(QStringLiteral("account/token"), token);
-                settings.setValue(QStringLiteral("account/token_user"), user);
-            } else {
-                settings.remove(QStringLiteral("account/token"));
-                settings.remove(QStringLiteral("account/token_user"));
-            }
-            settings.sync();
-            QFile::setPermissions(settings.fileName(),
-                                  QFile::ReadOwner | QFile::WriteOwner);
-            runUp(server, key);
             return;
         }
         if (code == 401) {
@@ -656,7 +769,10 @@ void Tailnet::registerAccount(const QString &user, const QString &password)
                                msg.isEmpty() ? QStringLiteral("注册失败（HTTP %1）").arg(code) : msg);
             return;
         }
-        // 注册成功，即完成注册的这一步，继续登录
+        // 新版 authd 注册直接下发凭据，省去二次 /login 与二次 bcrypt；旧版自动回退 tryLogin
+        const QJsonObject obj = QJsonDocument::fromJson(data).object();
+        if (applyLoginCredentials(user, obj))
+            return;
         tryLogin(user, password);
     });
 }

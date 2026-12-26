@@ -372,12 +372,32 @@ bool DeviceIdentity::prepareMoonlight(const PeerDevice &peer, const QString &ip,
         return false;
     }
 
+    // 脏检查：同一主机的证书、IP、名称均未变更且配置文件存在时跳过整份 Moonlight.ini 重写与 sync
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    digest.addData(cert.toUtf8());
+    digest.addData("\n");
+    digest.addData(key.toUtf8());
+    digest.addData("\n");
+    digest.addData(peer.hostname.toUtf8());
+    digest.addData("\n");
+    digest.addData(peer.hostUniqueId.toUtf8());
+    digest.addData("\n");
+    digest.addData(ip.toUtf8());
+    digest.addData("\n");
+    digest.addData(peer.hostCert.toUtf8());
+    const QByteArray fp = digest.result();
+    const QString cacheKey = peer.hostUniqueId.isEmpty() ? ip : peer.hostUniqueId;
+    const QString confPath = moonlightConfPath();
+    if (m_moonlightHashes.value(cacheKey) == fp && QFileInfo::exists(confPath)) {
+        return true;
+    }
+
     QDir().mkpath(moonlightDir());
     QFile marker(QDir(moonlightDir()).filePath(QStringLiteral("portable.dat")));
     if (!marker.exists() && marker.open(QIODevice::WriteOnly))
         marker.close();
 
-    QSettings conf(moonlightConfPath(), QSettings::IniFormat);
+    QSettings conf(confPath, QSettings::IniFormat);
     conf.setValue(QStringLiteral("certificate"), cert.toUtf8());
     conf.setValue(QStringLiteral("key"), key.toUtf8());
     // 关闭 Moonlight 的配置告警弹窗：远控必须带 --absolute-mouse，会触发“远程桌面鼠标模式”告警，
@@ -439,6 +459,7 @@ bool DeviceIdentity::prepareMoonlight(const PeerDevice &peer, const QString &ip,
         *error = QStringLiteral("写入串流配置失败");
         return false;
     }
+    m_moonlightHashes.insert(cacheKey, fp);
     return true;
 }
 

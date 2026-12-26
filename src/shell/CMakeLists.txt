@@ -26,6 +26,8 @@ add_executable(starlingdesk WIN32 MACOSX_BUNDLE
     ToggleSwitch.h
     Tailnet.cpp
     Tailnet.h
+    TailnetLocalClient.cpp
+    TailnetLocalClient.h
     DeviceIdentity.cpp
     DeviceIdentity.h
     AccountCert.cpp

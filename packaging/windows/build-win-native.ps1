@@ -10,12 +10,15 @@
 param(
     [string]$QtDir = "C:\Qt\6.8.3\mingw_64",
     [string]$MingwDir = "C:\Qt\Tools\mingw1310_64",
-    [string]$BuildDir = ""
+    [string]$BuildDir = "",
+    [switch]$EmptyShell
 )
 
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-if (-not $BuildDir) { $BuildDir = Join-Path $Root "build\win-native" }
+if (-not $BuildDir) {
+    $BuildDir = Join-Path $Root $(if ($EmptyShell) { "build\win-native-empty" } else { "build\win-native" })
+}
 
 # cmake / ninja 可能装在 PATH，也可能只是 pip 装进了 Python 的 Scripts 目录
 function Resolve-Tool([string]$name) {
@@ -50,10 +53,14 @@ if (-not (Test-Path $ico)) {
 
 $env:Path = "$MingwDir\bin;$QtDir\bin;$env:Path"
 
-# 私有部署：private/server-url.txt（不入库）提供默认控制面/账号服务地址
+# 私有部署：private/server-url.txt（不入库）提供默认控制面/账号服务地址；
+# 传入 -EmptyShell 时强制留空，产出可安全公开发布的空壳版。
 $rdLoginArgs = @()
 $serverUrlFile = Join-Path $Root "private\server-url.txt"
-if (Test-Path $serverUrlFile) {
+if ($EmptyShell) {
+    $rdLoginArgs += "-DRD_LOGIN_SERVER="
+    Write-Host "==> 空壳构建模式（-EmptyShell）：不注入私有服务器地址"
+} elseif (Test-Path $serverUrlFile) {
     $serverUrl = (Get-Content $serverUrlFile -Raw).Trim()
     if ($serverUrl) {
         $rdLoginArgs += "-DRD_LOGIN_SERVER=$serverUrl"
