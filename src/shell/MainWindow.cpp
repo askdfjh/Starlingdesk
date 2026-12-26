@@ -585,7 +585,7 @@ MainWindow::MainWindow(QWidget *parent)
     QTimer::singleShot(0, this, &MainWindow::refresh);
     QTimer::singleShot(350, this, &MainWindow::checkClipboardShareToken);
     auto *timer = new QTimer(this);
-    timer->setInterval(4000);
+    timer->setInterval(10000); // 10 秒后台轮询；手动刷新仍走 requestRefresh 即时触发
     connect(timer, &QTimer::timeout, this, &MainWindow::refresh);
     timer->start();
 }

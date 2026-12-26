@@ -41,47 +41,47 @@ struct Tokens {
 };
 
 constexpr Tokens kLightTokens{
-    .canvas       = "#f5f6f8",
-    .sidebar      = "#eef0f4",
+    .canvas       = "#f4f6fa",
+    .sidebar      = "#edf0f6",
     .surface      = "#ffffff",
-    .elevated     = "#eceff4",
-    .border       = "#dfe3eb",
-    .borderHover  = "#c5ccd9",
-    .text         = "#14161a",
-    .muted        = "#666e7d",
+    .elevated     = "#f0f3f9",
+    .border       = "#e2e7f0",
+    .borderHover  = "#b8c5da",
+    .text         = "#111827",
+    .muted        = "#64748b",
     .accent       = "#2563eb",
     .accentHover  = "#1d4ed8",
-    .accentSoft   = "rgba(37, 99, 235, 0.11)",
-    .accentText   = "#2563eb",
-    .disabledBg   = "#e6e9ef",
-    .disabledText = "#9aa2b1",
-    .online       = "#10b981",
+    .accentSoft   = "rgba(37, 99, 235, 0.10)",
+    .accentText   = "#1d4ed8",
+    .disabledBg   = "#e9edf4",
+    .disabledText = "#94a3b8",
+    .online       = "#059669",
     .relay        = "#d97706",
-    .relaySoft    = "rgba(217, 119, 6, 0.12)",
+    .relaySoft    = "rgba(217, 119, 6, 0.11)",
     .error        = "#dc2626",
-    .offline      = "#9ca3af",
+    .offline      = "#94a3b8",
 };
 
 constexpr Tokens kDarkTokens{
-    .canvas       = "#14161a",
-    .sidebar      = "#181b21",
-    .surface      = "#1c1f25",
-    .elevated     = "#242933",
-    .border       = "#272b33",
-    .borderHover  = "#3a4150",
-    .text         = "#e6e8eb",
-    .muted        = "#8b93a1",
-    .accent       = "#2f6bff",
-    .accentHover  = "#3f78ff",
-    .accentSoft   = "rgba(47, 107, 255, 0.16)",
-    .accentText   = "#7aa3ff",
-    .disabledBg   = "#23262c",
-    .disabledText = "#5b626e",
+    .canvas       = "#0f1218",
+    .sidebar      = "#141822",
+    .surface      = "#181d28",
+    .elevated     = "#212837",
+    .border       = "#273042",
+    .borderHover  = "#3d4b66",
+    .text         = "#eef2f8",
+    .muted        = "#94a3b8",
+    .accent       = "#3b82f6",
+    .accentHover  = "#5a95f7",
+    .accentSoft   = "rgba(59, 130, 246, 0.18)",
+    .accentText   = "#7db0ff",
+    .disabledBg   = "#1d2330",
+    .disabledText = "#556075",
     .online       = "#34d399",
-    .relay        = "#f59e0b",
-    .relaySoft    = "rgba(245, 158, 11, 0.14)",
+    .relay        = "#fbbf24",
+    .relaySoft    = "rgba(251, 191, 36, 0.13)",
     .error        = "#f87171",
-    .offline      = "#6b7280",
+    .offline      = "#64748b",
 };
 
 QString modeToString(ThemeManager::Mode m)
@@ -257,10 +257,59 @@ QWidget#topChatPopup {
 QFrame#card {
     background-color: @surface@;
     border: 1px solid @border@;
-    border-radius: 10px;
+    border-radius: 14px;
 }
 QFrame#card:hover {
     border-color: @borderHover@;
+}
+QFrame#card[cardOnline="true"]:hover {
+    border-color: @accent@;
+    background-color: @surface@;
+}
+QLabel#cardAvatar {
+    background-color: @accentSoft@;
+    border-radius: 11px;
+}
+QLabel#cardHostName {
+    color: @text@;
+    font-size: 14px;
+    font-weight: 700;
+}
+QPushButton#cardMoreBtn {
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    color: @muted@;
+    font-size: 18px;
+    padding: 0 0 4px 0;
+}
+QPushButton#cardMoreBtn:hover {
+    background-color: @elevated@;
+    color: @text@;
+}
+QPushButton#hiddenDevicesBtn {
+    background-color: @accentSoft@;
+    color: @accentText@;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#hiddenDevicesBtn:hover {
+    border-color: @accent@;
+}
+QPushButton#chatHealthBtn {
+    background-color: transparent;
+    color: @muted@;
+    border: 1px solid @border@;
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+QPushButton#chatHealthBtn:hover {
+    color: @accentText@;
+    border-color: @accent@;
 }
 QFrame#permStrip {
     background-color: @relaySoft@;
@@ -271,8 +320,8 @@ QLabel {
     background: transparent;
 }
 QLabel#title {
-    font-size: 14px;
-    font-weight: 600;
+    font-size: 16px;
+    font-weight: 700;
 }
 QLabel#dim {
     color: @muted@;
@@ -311,6 +360,8 @@ QPushButton#primary {
     background-color: @accent@;
     color: #ffffff;
     border: 1px solid @accent@;
+    border-radius: 9px;
+    padding: 7px 18px;
     font-weight: 600;
 }
 QPushButton#primary:hover {

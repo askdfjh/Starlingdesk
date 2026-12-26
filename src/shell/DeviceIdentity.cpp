@@ -1,7 +1,9 @@
+#include "AccountCert.h"
 #include "DeviceIdentity.h"
 
 #include "Tailnet.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,6 +14,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -129,13 +132,13 @@ QString DeviceIdentity::readPem(const QString &path)
 bool DeviceIdentity::writePrivate(const QString &path, const QByteArray &data)
 {
     QDir().mkpath(QFileInfo(path).absolutePath());
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
         return false;
-    // 私钥和固定标识只允许本用户读写
+    // 私钥和固定标识只允许本用户读写；QSaveFile 原子替换避免写一半崩溃留下坏私钥
     f.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     f.write(data);
-    return true;
+    return f.commit();
 }
 
 void DeviceIdentity::setToken(const QString &token)
@@ -172,6 +175,40 @@ bool DeviceIdentity::ensureClientIdentity(QString *error)
 {
     const QString certPath = QDir(dir()).filePath(QStringLiteral("client.pem"));
     const QString keyPath = QDir(dir()).filePath(QStringLiteral("client.key"));
+    const QString markerPath = QDir(dir()).filePath(QStringLiteral("client_cert_source"));
+    if (error) error->clear();
+
+    // 账号统一客户端证书：同一 pairkey 派生出的证书在所有设备、每次重装后完全相同，
+    // Sunshine named_devices 名单恒定不再变动，不需要为换证书重启 Sunshine。
+    const QString pk = pairKey();
+    if (!pk.isEmpty()) {
+        const QByteArray expectedMark = QCryptographicHash::hash(
+            QByteArray("account-cert-v1:") + pk.toUtf8(), QCryptographicHash::Sha256).toHex();
+        QByteArray savedMark;
+        QFile mf(markerPath);
+        if (mf.open(QIODevice::ReadOnly))
+            savedMark = mf.readAll().trimmed();
+
+        if (savedMark == expectedMark
+            && !readPem(certPath).isEmpty() && QFile::exists(keyPath)) {
+            return true;
+        }
+
+        const AccountCert::Identity id = AccountCert::derive(pk);
+        if (!id.ok || id.certPem.isEmpty() || id.keyPem.isEmpty()) {
+            if (error) *error = QStringLiteral("账号证书派生失败");
+            return false;
+        }
+        if (!writePrivate(certPath, id.certPem.toUtf8())
+            || !writePrivate(keyPath, id.keyPem.toUtf8())
+            || !writePrivate(markerPath, expectedMark)) {
+            if (error) *error = QStringLiteral("写入统一账号证书失败");
+            return false;
+        }
+        return true;
+    }
+
+    // 尚未拿到 pairkey（例如离线先启动）：沿用已有证书或回退旧随机证书生成路径
     if (!readPem(certPath).isEmpty() && QFile::exists(keyPath))
         return true;
 

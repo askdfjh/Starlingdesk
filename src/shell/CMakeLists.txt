@@ -28,6 +28,8 @@ add_executable(starlingdesk WIN32 MACOSX_BUNDLE
     Tailnet.h
     DeviceIdentity.cpp
     DeviceIdentity.h
+    AccountCert.cpp
+    AccountCert.h
     SunshineHost.cpp
     SunshineHost.h
     PeerChat.cpp

@@ -10,7 +10,7 @@
 ;   dist\win\Starlingdesk\bin\sunshine\  bin\moonlight\
 
 #define MyAppName "Starlingdesk"
-#define MyAppVersion "1.0.4"
+#define MyAppVersion "1.0.5"
 #define MyAppExeName "Starlingdesk.exe"
 ; 仓库根目录（本文件在 packaging/windows/setup/ 下）
 #define ROOT "..\..\.."

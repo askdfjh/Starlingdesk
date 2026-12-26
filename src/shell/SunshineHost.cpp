@@ -17,6 +17,8 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QSet>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTcpSocket>
@@ -97,23 +99,54 @@ QJsonObject readStateObject(const QString &path)
     return obj;
 }
 
-// 把同账号设备公钥合进 Sunshine 状态的 root.named_devices，返回新的 root
+QString certFingerprint(const QString &pem)
+{
+    QString body;
+    const QStringList lines = pem.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QString t = line.trimmed();
+        if (t.isEmpty() || t.startsWith(QStringLiteral("-----")))
+            continue;
+        body.append(t);
+    }
+    QByteArray der = QByteArray::fromBase64(body.toLatin1());
+    if (der.isEmpty())
+        der = pem.trimmed().toUtf8();
+    return QString::fromLatin1(
+        QCryptographicHash::hash(der, QCryptographicHash::Sha256).toHex());
+}
+
+// 把同账号设备公钥合进 Sunshine 状态的 root.named_devices，返回新的 root。
+// 硬约束：Sunshine is_client_enabled 要求同一证书在 named_devices 中「恰好一条」启用记录。
+// 统一账号证书后多台设备共享同一证书指纹，这里按证书指纹去重 + 固定排序，绝不因主机名/重装变动。
 QJsonObject trustedRoot(QJsonObject root, const QVector<PeerDevice> &peers,
                         const QString &uniqueId)
 {
     if (!uniqueId.isEmpty() || !root.contains(QStringLiteral("uniqueid")))
         root.insert(QStringLiteral("uniqueid"), uniqueId);
 
-    // Sunshine 只认精确匹配的客户端证书；同账号每台机器都只上报自己的公钥
-    QJsonArray nodes;
+    QVector<QPair<QString, QPair<QString, QString>>> deduped; // (fp, (certPem, fpName))
+    QSet<QString> seen;
     for (const PeerDevice &peer : peers) {
-        if (peer.deviceId.isEmpty() || peer.clientCert.isEmpty())
+        const QString pem = peer.clientCert.trimmed();
+        if (pem.isEmpty())
             continue;
+        const QString fp = certFingerprint(pem);
+        if (seen.contains(fp))
+            continue;
+        seen.insert(fp);
+        deduped.append({fp, {pem, QStringLiteral("Account-") + fp.left(12)}});
+    }
+    std::sort(deduped.begin(), deduped.end(), [](const auto &a, const auto &b) {
+        return a.first < b.first;
+    });
+
+    QJsonArray nodes;
+    for (const auto &entry : deduped) {
         QJsonObject node;
-        node.insert(QStringLiteral("name"),
-                    peer.hostname.isEmpty() ? peer.deviceId : peer.hostname);
-        node.insert(QStringLiteral("cert"), peer.clientCert);
-        node.insert(QStringLiteral("uuid"), peer.deviceId);
+        node.insert(QStringLiteral("name"), entry.second.second);
+        node.insert(QStringLiteral("cert"), entry.second.first);
+        node.insert(QStringLiteral("uuid"), entry.first.left(32));
         node.insert(QStringLiteral("enabled"), true);
         nodes.append(node);
     }
@@ -156,7 +189,19 @@ QJsonObject canonicalRoot(QJsonObject root)
         }
         devices.replace(i, node);
     }
-    root.insert(QStringLiteral("named_devices"), devices);
+    // 旧数组顺序或 Sunshine 重排后的顺序差异不应当作名单变化而重启 Sunshine
+    QList<QJsonObject> sorted;
+    sorted.reserve(devices.size());
+    for (const QJsonValue &v : devices)
+        sorted.append(v.toObject());
+    std::sort(sorted.begin(), sorted.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        return a.value(QStringLiteral("uuid")).toString()
+            < b.value(QStringLiteral("uuid")).toString();
+    });
+    QJsonArray ordered;
+    for (const QJsonObject &obj : sorted)
+        ordered.append(obj);
+    root.insert(QStringLiteral("named_devices"), ordered);
     return root;
 }
 

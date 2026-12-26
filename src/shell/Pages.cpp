@@ -16,6 +16,7 @@
 #include <QEventLoop>
 #include <QJsonObject>
 #include <QJsonDocument>
+#include <QMouseEvent>
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QNetworkAccessManager>
@@ -36,7 +37,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMenu>
+#include <QHash>
 #include <QMimeData>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
@@ -238,9 +243,58 @@ void DevicesPage::clearDevices()
 
 void DevicesPage::setDevices(const QList<Device> &devices)
 {
-    clearDevices();
-    for (const Device &d : devices)
-        addCard(d);
+    // 原位复用按 IP 匹配的现有卡片：每轮刷新只改文字/按钮状态，不重建 widget，消除闪烁
+    QHash<QString, QFrame *> pool;
+    for (int i = m_list->count() - 1; i >= 0; --i) {
+        QLayoutItem *item = m_list->itemAt(i);
+        if (!item || !item->widget())
+            continue; // 末尾 stretch
+        QWidget *w = item->widget();
+        const QString ip = w->objectName() == QLatin1String("card")
+            ? w->property("peerIp").toString() : QString();
+        m_list->takeAt(i);
+        delete item;
+        if (!ip.isEmpty() && !pool.contains(ip))
+            pool.insert(ip, qobject_cast<QFrame *>(w));
+        else
+            w->deleteLater();
+    }
+
+    for (int i = 0; i < devices.size(); ++i) {
+        QFrame *card = pool.take(devices[i].ip);
+        if (!card)
+            card = createCard(devices[i]);
+        const Device &d = devices[i];
+        card->setProperty("cardOnline", d.online);
+        card->setCursor(d.online ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        if (auto *stLbl = card->findChild<QLabel *>(QStringLiteral("cardStatus"))) {
+            // 统一副标题模板：状态 · IP，所有在线/离线卡片结构一致
+            QString stText;
+            const char *tone = "offline";
+            if (!d.online) {
+                stText = QStringLiteral("离线 · %1").arg(d.ip);
+            } else if (d.direct) {
+                if (d.latency >= 0)
+                    stText = QStringLiteral("● 直连 · %1ms · %2").arg(d.latency).arg(d.ip);
+                else
+                    stText = QStringLiteral("● 直连 · %1").arg(d.ip);
+                tone = "online";
+            } else {
+                stText = QStringLiteral("● 中继 · %1").arg(d.ip);
+                tone = "relay";
+            }
+            if (stLbl->text() != stText)
+                stLbl->setText(stText);
+            ThemeManager::setTone(stLbl, tone);
+        }
+        if (auto *connBtn = card->findChild<QPushButton *>(QStringLiteral("primary"))) {
+            if (connBtn->isEnabled() != d.online)
+                connBtn->setEnabled(d.online);
+        }
+        m_list->insertWidget(i, card);
+    }
+    for (QFrame *leftover : pool)
+        leftover->deleteLater();
 
     if (devices.isEmpty()) {
         auto *empty = new QLabel(QStringLiteral("暂无其他设备"));
@@ -250,74 +304,155 @@ void DevicesPage::setDevices(const QList<Device> &devices)
     }
 }
 
-void DevicesPage::addCard(const Device &d)
+QFrame *DevicesPage::createCard(const Device &d)
 {
     auto *card = new QFrame;
     card->setObjectName(QStringLiteral("card"));
+    card->setProperty("peerIp", d.ip);
+    card->setProperty("cardHost", d.host);
+    card->setProperty("cardOs", d.os);
+    card->setProperty("cardEndpoint", d.endpoint);
+    card->setCursor(d.online ? Qt::PointingHandCursor : Qt::ArrowCursor);
 
     auto *row = new QHBoxLayout(card);
-    row->setContentsMargins(14, 11, 12, 11);
-    row->setSpacing(10);
+    row->setContentsMargins(14, 12, 12, 12);
+    row->setSpacing(12);
+
+    // 左侧电脑/显示器图标圆角块
+    auto *iconWrap = new QLabel(card);
+    iconWrap->setObjectName(QStringLiteral("cardAvatar"));
+    iconWrap->setFixedSize(40, 40);
+    iconWrap->setAlignment(Qt::AlignCenter);
+    const bool dark = ThemeManager::instance().isDark();
+    iconWrap->setPixmap(Icons::render(22, dark ? QColor(QStringLiteral("#7db0ff"))
+                                             : QColor(QStringLiteral("#2563eb")),
+                                     [](QPainter &p, qreal) {
+        p.setPen(Qt::NoPen);
+        QPainterPath scr;
+        scr.addRoundedRect(QRectF(3.5, 5.0, 17, 11.5), 2.2, 2.2);
+        p.drawPath(scr);
+        p.drawRect(QRectF(10.2, 16.5, 3.6, 2.2));
+        p.drawRoundedRect(QRectF(7.0, 18.2, 10.0, 1.8), 0.9, 0.9);
+    }).pixmap(22, 22));
+    iconWrap->installEventFilter(this);
+    row->addWidget(iconWrap, 0, Qt::AlignVCenter);
 
     auto *info = new QVBoxLayout;
-    info->setSpacing(4);
+    info->setSpacing(5);
 
     auto *topLine = new QHBoxLayout;
     topLine->setSpacing(8);
-    auto *name = new QLabel(d.host);
+    auto *name = new QLabel(d.host, card);
+    name->setObjectName(QStringLiteral("cardHostName"));
     QFont nf = name->font();
     nf.setBold(true);
-    nf.setPixelSize(13);
+    nf.setPixelSize(14);
     name->setFont(nf);
+    name->installEventFilter(this);
     topLine->addWidget(name);
 
     if (!d.os.isEmpty()) {
-        auto *osBadge = new QLabel(d.os.toUpper());
+        auto *osBadge = new QLabel(d.os.toUpper(), card);
         osBadge->setObjectName(QStringLiteral("osBadge"));
         osBadge->setFont(monoFont(10));
+        osBadge->installEventFilter(this);
         topLine->addWidget(osBadge);
     }
-
-    auto *ipLbl = new QLabel(d.ip);
-    ipLbl->setObjectName(QStringLiteral("dim"));
-    ipLbl->setFont(monoFont(11));
-    topLine->addWidget(ipLbl);
     topLine->addStretch(1);
     info->addLayout(topLine);
 
-    QString stText;
-    const char *tone = "offline";
-    if (!d.online) {
-        stText = QStringLiteral("● 离线");
-    } else if (d.direct) {
-        if (d.latency >= 0)
-            stText = QStringLiteral("● 直连 · %1ms").arg(d.latency);
-        else
-            stText = d.endpoint.isEmpty() ? QStringLiteral("● 直连")
-                                          : QStringLiteral("● 直连 · %1").arg(d.endpoint);
-        tone = "online";
-    } else {
-        stText = d.endpoint.isEmpty() ? QStringLiteral("● 中继")
-                                      : QStringLiteral("● 中继 · %1").arg(d.endpoint);
-        if (d.latency >= 0)
-            stText += QStringLiteral(" · %1ms").arg(d.latency);
-        tone = "relay";
-    }
-    auto *stLbl = new QLabel(stText);
+    auto *stLbl = new QLabel(card);
+    stLbl->setObjectName(QStringLiteral("cardStatus"));
     stLbl->setFont(monoFont(11));
-    ThemeManager::setTone(stLbl, tone);
+    stLbl->installEventFilter(this);
     info->addWidget(stLbl);
 
     row->addLayout(info, 1);
 
-    auto *connBtn = new QPushButton(QStringLiteral("连接"));
+    auto *connBtn = new QPushButton(QStringLiteral("连接"), card);
     connBtn->setObjectName(QStringLiteral("primary"));
-    connBtn->setEnabled(d.online);
+connBtn->setEnabled(d.online);
+    connBtn->setFixedHeight(32);
     connect(connBtn, &QPushButton::clicked, this, [this, ip = d.ip] { emit connectRequested(ip); });
+    row->addWidget(connBtn, 0, Qt::AlignVCenter);
 
-    row->addWidget(connBtn);
+    // 去裸 ×：改为低调的 ⋯ 菜单入口，长按/右键也可呼出同一菜单
+    auto *moreBtn = new QPushButton(QStringLiteral("⋯"), card);
+    moreBtn->setObjectName(QStringLiteral("cardMoreBtn"));
+    moreBtn->setFixedSize(28, 32);
+    moreBtn->setCursor(Qt::PointingHandCursor);
+    moreBtn->setToolTip(QStringLiteral("更多操作"));
+    connect(moreBtn, &QPushButton::clicked, this, [this, card, moreBtn] {
+        showCardMenu(card, moreBtn->mapToGlobal(QPoint(0, moreBtn->height())));
+    });
+    row->addWidget(moreBtn, 0, Qt::AlignVCenter);
 
-    m_list->insertWidget(m_list->count() - 1, card);
+    card->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(card, &QWidget::customContextMenuRequested, card,
+            [this, card](const QPoint &pos) { showCardMenu(card, card->mapToGlobal(pos)); });
+
+    // 整卡可点连接（避开按钮子控件）
+    card->installEventFilter(this);
+    card->setProperty("cardOnline", d.online);
+    return card;
+}
+
+void DevicesPage::showCardMenu(QFrame *card, const QPoint &globalPos)
+{
+    if (!card)
+        return;
+    const QString ip = card->property("peerIp").toString();
+    const QString host = card->property("cardHost").toString();
+    const QString os = card->property("cardOs").toString();
+    const QString endpoint = card->property("cardEndpoint").toString();
+    const bool online = card->property("cardOnline").toBool();
+
+    QMenu menu(card);
+    QAction *actConnect = menu.addAction(QStringLiteral("连接到此设备"));
+    actConnect->setEnabled(online);
+    menu.addSeparator();
+    QAction *actDetail = menu.addAction(QStringLiteral("查看详情"));
+
+    QAction *chosen = menu.exec(globalPos);
+    if (!chosen)
+        return;
+    if (chosen == actConnect && online) {
+        emit connectRequested(ip);
+    } else if (chosen == actDetail) {
+        QMessageBox box(this);
+        box.setWindowTitle(QStringLiteral("设备详情"));
+        box.setIcon(QMessageBox::Information);
+        box.setText(host.isEmpty() ? ip : host);
+        QStringList lines;
+        if (!os.isEmpty()) lines << QStringLiteral("系统：%1").arg(os);
+        lines << QStringLiteral("地址：%1").arg(ip);
+        lines << QStringLiteral("状态：%1").arg(online ? (endpoint.isEmpty() ? QStringLiteral("在线")
+                                                                            : QStringLiteral("可连接")) : QStringLiteral("离线"));
+        box.setInformativeText(lines.join(QLatin1Char('\n')));
+        box.exec();
+    }
+}
+
+bool DevicesPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::MouseButtonRelease) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        if (me->button() == Qt::LeftButton) {
+            QWidget *w = qobject_cast<QWidget *>(watched);
+            QFrame *card = nullptr;
+            for (QWidget *p = w; p; p = p->parentWidget()) {
+                if (p->objectName() == QLatin1String("card")) {
+                    card = qobject_cast<QFrame *>(p);
+                    break;
+                }
+            }
+            if (card && card->property("cardOnline").toBool()) {
+                emit connectRequested(card->property("peerIp").toString());
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 // ==================== HostPage ====================

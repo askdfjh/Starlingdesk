@@ -459,10 +459,7 @@ void Tailnet::handleStatus(const QByteArray &json)
         std::sort(group.begin(), group.end(), [](const Device &a, const Device &b) {
             if (a.online != b.online) return a.online;
             if (a.direct != b.direct) return a.direct;
-            const int la = a.latency >= 0 ? a.latency : 999999;
-            const int lb = b.latency >= 0 ? b.latency : 999999;
-            if (la != lb) return la < lb;
-            return a.ip < b.ip;
+            return a.ip < b.ip; // 不带延迟抖动键，同名多节点选卡稳定不跳动
         });
         st.devices.append(group.first());
     }

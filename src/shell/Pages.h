@@ -5,6 +5,7 @@
 #include <QString>
 #include <QWidget>
 
+class QEvent;
 class QComboBox;
 class QDragEnterEvent;
 class QDragLeaveEvent;
@@ -34,9 +35,13 @@ signals:
     void connectRequested(const QString &ip);
     void openPermissionsRequested();
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     void setDisplayMode(bool fullscreen);
-    void addCard(const Device &d);
+    QFrame *createCard(const Device &d);
+    void showCardMenu(QFrame *card, const QPoint &globalPos);
     void updateIcons();
 
     QComboBox *m_preset = nullptr;
