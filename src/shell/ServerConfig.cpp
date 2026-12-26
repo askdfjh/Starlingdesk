@@ -103,6 +103,8 @@ QByteArray plainBytes(const ParsedServerConfig &cfg)
     QByteArray out = "server=" + cfg.server.toUtf8() + "\n";
     if (!cfg.invite.isEmpty())
         out += "invite=" + cfg.invite.toUtf8() + "\n";
+    if (!cfg.ticket.isEmpty())
+        out += "ticket=" + cfg.ticket.toUtf8() + "\n";
     return out;
 }
 
@@ -264,6 +266,7 @@ bool parsePlainConfig(const QByteArray &raw, ParsedServerConfig *out, QString *e
 
     QString server;
     QString invite;
+    QString ticket;
     bool sawKey = false;
     const QStringList lines = text.split(QRegularExpression(QStringLiteral("[\r\n]+")),
                                          Qt::SkipEmptyParts);
@@ -282,6 +285,8 @@ bool parsePlainConfig(const QByteArray &raw, ParsedServerConfig *out, QString *e
             } else if (key == QStringLiteral("invite") || key == QStringLiteral("code")
                        || key == QStringLiteral("invitecode")) {
                 invite = value;
+            } else if (key == QStringLiteral("ticket") || key == QStringLiteral("loginticket")) {
+                ticket = value;
             }
             continue;
         }
@@ -298,6 +303,7 @@ bool parsePlainConfig(const QByteArray &raw, ParsedServerConfig *out, QString *e
 
     out->server = normalized;
     out->invite = invite.trimmed();
+    out->ticket = ticket.trimmed();
     out->encrypted = false;
     if (error)
         error->clear();

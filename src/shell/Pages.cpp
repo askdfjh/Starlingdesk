@@ -3,6 +3,7 @@
 #include "Icons.h"
 #include "PlatformPermissions.h"
 #include "ServerConfig.h"
+#include "qrcodegen.hpp"
 #include "ThemeManager.h"
 #include "ToggleSwitch.h"
 
@@ -11,6 +12,16 @@
 #include <QComboBox>
 #include <QCursor>
 #include <QDir>
+#include <QTimer>
+#include <QEventLoop>
+#include <QJsonObject>
+#include <QJsonDocument>
+#include <QNetworkRequest>
+#include <QNetworkReply>
+#include <QNetworkAccessManager>
+#include <QImage>
+#include <QDialog>
+#include <QCheckBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
@@ -601,14 +612,17 @@ SettingsPage::SettingsPage(QWidget *parent)
     auto *shareBtn = new QPushButton(QStringLiteral("分享口令"));
     shareBtn->setObjectName(QStringLiteral("primary"));
     shareBtn->setToolTip(QStringLiteral("生成 starlingdesk:// 分享口令，对方复制后打开软件即可一键导入"));
+    auto *qrBtn = new QPushButton(QStringLiteral("二维码分享"));
+    qrBtn->setToolTip(QStringLiteral("展示加密分享二维码（可选一次性自动登录），手机端「扫码导入」即可使用"));
     auto *exportBtn = new QPushButton(QStringLiteral("导出配置"));
     exportBtn->setToolTip(QStringLiteral("导出 .starling 配置文件，对方双击即可导入"));
     auto *copyBtn = new QPushButton(QStringLiteral("复制地址"));
     auto *switchBtn = new QPushButton(QStringLiteral("切换服务器"));
-    for (auto *b : {shareBtn, exportBtn, copyBtn, switchBtn})
+    for (auto *b : {shareBtn, qrBtn, exportBtn, copyBtn, switchBtn})
         serverBtns->addWidget(b);
     serverBtns->addStretch(1);
     connect(shareBtn, &QPushButton::clicked, this, &SettingsPage::shareToken);
+    connect(qrBtn, &QPushButton::clicked, this, &SettingsPage::shareQrCode);
     connect(exportBtn, &QPushButton::clicked, this, &SettingsPage::exportConfig);
     connect(copyBtn, &QPushButton::clicked, this, &SettingsPage::copyServerUrl);
     connect(switchBtn, &QPushButton::clicked, this, &SettingsPage::switchServerRequested);
@@ -743,6 +757,187 @@ void SettingsPage::shareToken()
         pass.isEmpty()
             ? QStringLiteral("已复制免密分享口令到剪贴板。\n\n直接发给对方，对方复制后打开 Starlingdesk 即可一键连接服务器。")
             : QStringLiteral("已复制加密分享口令到剪贴板。\n\n发给对方并告知提取密码，对方复制后打开 Starlingdesk 即可一键导入。"));
+}
+
+void SettingsPage::shareQrCode()
+{
+    if (m_serverUrl.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("二维码分享"), QStringLiteral("尚未配置服务器"));
+        return;
+    }
+
+    QSettings settings;
+    const QString sessToken = settings.value(QStringLiteral("account/token")).toString().trimmed();
+    const QString username = settings.value(QStringLiteral("account/username")).toString().trimmed();
+    const bool canAutoLogin = !sessToken.isEmpty();
+
+    // 1) 弹窗：默认附带一次性自动登录（须输入当前账号登录密码确认身份），也可只分享服务器地址
+    QDialog optDlg(this);
+    optDlg.setWindowTitle(QStringLiteral("生成二维码分享"));
+    auto *optLay = new QVBoxLayout(&optDlg);
+    optLay->setContentsMargins(24, 20, 24, 18);
+    optLay->setSpacing(10);
+
+    auto *autoBox = new QCheckBox(QStringLiteral("附带一次性自动登录（10 分钟内有效，仅可用 1 次，扫码后免登账号）"), &optDlg);
+    autoBox->setChecked(canAutoLogin);
+    autoBox->setEnabled(canAutoLogin);
+    optLay->addWidget(autoBox);
+    if (!canAutoLogin) {
+        auto *warn = new QLabel(QStringLiteral("当前本机未登录账号，仅可分享服务器地址（对方扫码后手动登录）。"), &optDlg);
+        warn->setWordWrap(true);
+        warn->setObjectName(QStringLiteral("dim"));
+        optLay->addWidget(warn);
+    } else {
+        auto *acctLbl = new QLabel(QStringLiteral("确认当前账号登录密码（账号：%1）").arg(username), &optDlg);
+        optLay->addWidget(acctLbl);
+        auto *passLabel = new QLabel(QStringLiteral("输入登录该账号的密码以确认本人身份（密码仅用于本次验证，不会写进二维码）"), &optDlg);
+        passLabel->setObjectName(QStringLiteral("dim"));
+        passLabel->setWordWrap(true);
+        optLay->addWidget(passLabel);
+    }
+
+    auto *passEdit = new QLineEdit(&optDlg);
+    passEdit->setEchoMode(QLineEdit::Password);
+    passEdit->setPlaceholderText(QStringLiteral("当前账号登录密码"));
+    optLay->addWidget(passEdit);
+
+    auto *btnRow = new QHBoxLayout;
+    btnRow->addStretch(1);
+    auto *cancelBtn = new QPushButton(QStringLiteral("取消"), &optDlg);
+    auto *okBtn = new QPushButton(QStringLiteral("生成二维码"), &optDlg);
+    okBtn->setObjectName(QStringLiteral("primary"));
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(okBtn);
+    optLay->addLayout(btnRow);
+    connect(cancelBtn, &QPushButton::clicked, &optDlg, &QDialog::reject);
+    QString accountPass;
+    bool withTicket = false;
+    connect(okBtn, &QPushButton::clicked, &optDlg, [&]() {
+        withTicket = canAutoLogin && autoBox->isChecked();
+        accountPass = passEdit->text();
+        if (withTicket && accountPass.isEmpty()) {
+            QMessageBox::warning(&optDlg, QStringLiteral("需要账号密码"),
+                                 QStringLiteral("附带自动登录需要先输入当前账号的登录密码。"));
+            passEdit->setFocus();
+            return;
+        }
+        optDlg.accept();
+    });
+    if (optDlg.exec() != QDialog::Accepted)
+        return;
+
+    ParsedServerConfig cfg;
+    cfg.server = m_serverUrl;
+    if (withTicket) {
+        // 2) 携带当前会话凭证 + 账号登录密码向 authd 申请一次性票据
+        QJsonObject bodyObj;
+        bodyObj.insert(QStringLiteral("password"), accountPass);
+        accountPass.clear();
+
+        QNetworkAccessManager nam;
+        QNetworkRequest req(QUrl(m_serverUrl + QStringLiteral("/authd/v1/share-tickets")));
+        req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        req.setRawHeader("Authorization", "Bearer " + sessToken.toUtf8());
+        req.setTransferTimeout(15000);
+        QNetworkReply *reply = nam.post(req, QJsonDocument(bodyObj).toJson(QJsonDocument::Compact));
+        QEventLoop loop;
+        QTimer timer;
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+        connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        timer.start(16000);
+        loop.exec();
+        if (timer.isActive())
+            timer.stop();
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray data = reply->readAll();
+        reply->deleteLater();
+        if (httpCode != 200) {
+            const QString msg = QJsonDocument::fromJson(data).object().value(QStringLiteral("error")).toString();
+            QMessageBox::warning(
+                this, QStringLiteral("二维码分享"),
+                msg.isEmpty()
+                    ? QStringLiteral("生成失败（请确认本机已登录账号，或重启软件重新登录后再试）")
+                    : msg);
+            return;
+        }
+        cfg.ticket = QJsonDocument::fromJson(data).object().value(QStringLiteral("ticket")).toString();
+        if (cfg.ticket.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("二维码分享"), QStringLiteral("票据服务返回为空，请重试"));
+            return;
+        }
+    }
+
+    // 口令内容含一次性短效票据（10 分钟/单次），使用免密 p_ 格式，扫码即用；旧版本自动忽略 ticket 字段
+    QString error;
+    const QString token = ServerConfig::encodeShareToken(cfg, QString(), &error);
+    if (token.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("二维码分享"), error.isEmpty() ? QStringLiteral("生成失败") : error);
+        return;
+    }
+
+    const QByteArray tokenBytes = token.toUtf8();
+    const qrcodegen::QrCode qr = qrcodegen::QrCode::encodeText(tokenBytes.constData(), qrcodegen::QrCode::Ecc::MEDIUM);
+    const int border = 4;
+    const int scale = 6;
+    const int dim = (qr.getSize() + border * 2) * scale;
+    QImage img(dim, dim, QImage::Format_RGB32);
+    img.fill(Qt::white);
+    const QColor dark(24, 28, 38);
+    for (int y = 0; y < qr.getSize(); ++y) {
+        for (int x = 0; x < qr.getSize(); ++x) {
+            if (!qr.getModule(x, y))
+                continue;
+            const int px = (x + border) * scale;
+            const int py = (y + border) * scale;
+            for (int dy = 0; dy < scale; ++dy)
+                for (int dx = 0; dx < scale; ++dx)
+                    img.setPixelColor(px + dx, py + dy, dark);
+        }
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("服务器分享二维码"));
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(22, 20, 22, 18);
+    lay->setSpacing(10);
+
+    auto *qrLbl = new QLabel(&dlg);
+    qrLbl->setAlignment(Qt::AlignCenter);
+    qrLbl->setPixmap(QPixmap::fromImage(img));
+    qrLbl->setStyleSheet(QStringLiteral("background:#ffffff; border:1px solid #e2e6ef; border-radius:10px; padding:10px;"));
+    lay->addWidget(qrLbl, 0, Qt::AlignCenter);
+
+    auto *srvLbl = new QLabel(m_serverUrl, &dlg);
+    srvLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    srvLbl->setAlignment(Qt::AlignCenter);
+    srvLbl->setObjectName(QStringLiteral("dim"));
+    lay->addWidget(srvLbl);
+
+    QString hint = QStringLiteral("手机打开 Starlingdesk → 扫码导入");
+    if (cfg.ticket.isEmpty())
+        hint += QStringLiteral("\n仅导入服务器地址（对方扫码后手动登录账号）");
+    else
+        hint += QStringLiteral("\n含一次性自动登录票据：10 分钟内有效、只能用 1 次\n扫码后直接登录当前账号进入设备列表，请尽快让本人扫描");
+    auto *tipLbl = new QLabel(hint, &dlg);
+    tipLbl->setAlignment(Qt::AlignCenter);
+    lay->addWidget(tipLbl);
+
+    auto *bottomRow = new QHBoxLayout;
+    bottomRow->addStretch(1);
+    auto *copyBtn = new QPushButton(QStringLiteral("复制分享口令"), &dlg);
+    auto *closeBtn = new QPushButton(QStringLiteral("关闭"), &dlg);
+    closeBtn->setObjectName(QStringLiteral("primary"));
+    bottomRow->addWidget(copyBtn);
+    bottomRow->addWidget(closeBtn);
+    lay->addLayout(bottomRow);
+
+    connect(copyBtn, &QPushButton::clicked, &dlg, [this, token]() {
+        QApplication::clipboard()->setText(token);
+        QMessageBox::information(this, QStringLiteral("分享口令"), QStringLiteral("已复制分享口令到剪贴板"));
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    dlg.exec();
 }
 
 void SettingsPage::exportConfig()

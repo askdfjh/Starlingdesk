@@ -19,6 +19,8 @@ add_executable(starlingdesk WIN32 MACOSX_BUNDLE
     PlatformPermissions.h
     ServerConfig.cpp
     ServerConfig.h
+    qrcodegen.cpp
+    qrcodegen.hpp
     ThemeManager.cpp
     ThemeManager.h
     ToggleSwitch.h

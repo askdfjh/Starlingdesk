@@ -97,6 +97,7 @@ signals:
 private:
     void syncThemeButtons();
     void shareToken();
+    void shareQrCode();
     void exportConfig();
     void copyServerUrl();
 

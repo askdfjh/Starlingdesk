@@ -2,6 +2,7 @@
 
 #include "ServerConfig.h"
 
+#include <algorithm>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
@@ -11,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
@@ -445,6 +447,24 @@ void Tailnet::handleStatus(const QByteArray &json)
             measureLatency(d.ip);
         }
         st.devices.append(d);
+    }
+    // 同主机名去重：卸载重装/重复注册会在控制面留下多个同名离线节点（或其他账号同名共享节点），
+    // 每台机器只保留最优的一张卡（在线优先 -> 直连优先 -> 延迟低优先 -> IP 字典序）。
+    QMap<QString, QVector<Device>> byHost;
+    for (const Device &d : st.devices)
+        byHost[d.host.trimmed().toLower()].append(d);
+    st.devices.clear();
+    for (auto it = byHost.begin(); it != byHost.end(); ++it) {
+        QVector<Device> group = it.value();
+        std::sort(group.begin(), group.end(), [](const Device &a, const Device &b) {
+            if (a.online != b.online) return a.online;
+            if (a.direct != b.direct) return a.direct;
+            const int la = a.latency >= 0 ? a.latency : 999999;
+            const int lb = b.latency >= 0 ? b.latency : 999999;
+            if (la != lb) return la < lb;
+            return a.ip < b.ip;
+        });
+        st.devices.append(group.first());
     }
     emit refreshed(st);
 }

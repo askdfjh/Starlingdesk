@@ -8,6 +8,7 @@
 struct ParsedServerConfig {
     QString server;
     QString invite;
+    QString ticket;
     bool encrypted = false;
 };
 
