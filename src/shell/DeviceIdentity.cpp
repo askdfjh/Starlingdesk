@@ -380,6 +380,9 @@ bool DeviceIdentity::prepareMoonlight(const PeerDevice &peer, const QString &ip,
     QSettings conf(moonlightConfPath(), QSettings::IniFormat);
     conf.setValue(QStringLiteral("certificate"), cert.toUtf8());
     conf.setValue(QStringLiteral("key"), key.toUtf8());
+    // 关闭 Moonlight 的配置告警弹窗：远控必须带 --absolute-mouse，会触发“远程桌面鼠标模式”告警，
+    // Moonlight 的 QML 会等告警 toast（3s）+ 500ms 才启动串流，导致桌面端点到连上后干等约 3.5 秒。
+    conf.setValue(QStringLiteral("confwarnings"), false);
 
     QVector<QVariantMap> hosts;
     int count = conf.beginReadArray(QStringLiteral("hosts"));

@@ -1,4 +1,4 @@
-﻿; Starlingdesk Windows 安装器（Inno Setup 6.3+）
+; Starlingdesk Windows 安装器（Inno Setup 6.3+）
 ; 交互式向导：欢迎页 → 目录选择 → 进度 → 完成，用户全程可见。
 ; 产物：dist\win\Starlingdesk-Setup.exe
 ; 构建：先运行 build-win.sh 组装 dist\win\Starlingdesk\ 载荷，再执行
@@ -10,7 +10,7 @@
 ;   dist\win\Starlingdesk\bin\sunshine\  bin\moonlight\
 
 #define MyAppName "Starlingdesk"
-#define MyAppVersion "1.0.5"
+#define MyAppVersion "1.0.6"
 #define MyAppExeName "Starlingdesk.exe"
 ; 仓库根目录（本文件在 packaging/windows/setup/ 下）
 #define ROOT "..\..\.."
