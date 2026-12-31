@@ -2006,7 +2006,8 @@ func (de *endpoint) handlePongConnLocked(m *disco.Pong, di *discoInfo, src epAdd
 	if hasUDPTransport && !isDerp && !src.vni.IsSet() {
 		// Note: we check vni.isSet() as relay [epAddr]'s are not stored in
 		// endpointState, they are either de.bestAddr or not.
-		st, ok := de.endpointState[sp.to.ap]
+		stKey := sp.to.ap
+		st, ok := de.endpointState[stKey]
 		if !ok {
 			// This is no longer an endpoint we care about.
 			return
@@ -2014,12 +2015,14 @@ func (de *endpoint) handlePongConnLocked(m *disco.Pong, di *discoInfo, src epAdd
 
 		de.c.peerMap.setNodeKeyForEpAddr(src, de.publicKey)
 
-		st.addPongReplyLocked(pongReply{
-			latency: latency,
-			pongAt:  now,
-			from:    src.ap,
-			pongSrc: m.Src,
-		})
+		if ok {
+			st.addPongReplyLocked(pongReply{
+				latency: latency,
+				pongAt:  now,
+				from:    src.ap,
+				pongSrc: m.Src,
+			})
+		}
 	}
 
 	if sp.purpose != pingHeartbeat && sp.purpose != pingHeartbeatForUDPLifetime {
@@ -2041,10 +2044,11 @@ func (de *endpoint) handlePongConnLocked(m *disco.Pong, di *discoInfo, src epAdd
 	// Promote this pong response to our current best address if it's lower latency.
 	// TODO(bradfitz): decide how latency vs. preference order affects decision
 	if hasUDPTransport && !isDerp {
+		bestAp := sp.to
 		thisPong := addrQuality{
-			epAddr:  sp.to,
+			epAddr:  bestAp,
 			latency: latency,
-			wireMTU: pingSizeToPktLen(sp.size, sp.to),
+			wireMTU: pingSizeToPktLen(sp.size, bestAp),
 		}
 		bestUntrusted := now.After(de.trustBestAddrUntil)
 		if betterAddr(thisPong, de.bestAddr) || bestUntrusted {
@@ -2202,6 +2206,9 @@ func (de *endpoint) handleCallMeMaybe(m *disco.CallMeMaybe) {
 	if runtime.GOOS == "js" {
 		// Nothing to do on js/wasm if we can't send UDP packets anyway.
 		return
+	}
+	if pt := de.c.punchT.Load(); pt != nil {
+		m.MyNumber = pt.filterAndRecordCallMeMaybe(de, m.MyNumber)
 	}
 	de.mu.Lock()
 	defer de.mu.Unlock()

@@ -181,6 +181,7 @@ type Conn struct {
 	// single goroutine.
 
 	connCtx       context.Context // closed on Conn.Close
+	punchT        atomic.Pointer[punchTunnel]
 	connCtxCancel func()          // closes connCtx
 	donec         <-chan struct{} // connCtx.Done()'s to avoid context.cancelCtx.Done()'s mutex per call
 
@@ -1965,6 +1966,11 @@ var (
 // ok is whether this read should be reported up to wireguard-go (our
 // caller).
 func (c *Conn) receiveIP(b []byte, ipp netip.AddrPort, cache *epAddrEndpointCache, rp *conn.ReceivedPacket) (isGeneveEncap bool, ok bool) {
+	// Intercept 4-byte UU punch magic packets arriving on the main UDP socket
+	// (and passively learn STUN port mappings for NAT classification).
+	if pt := c.punchT.Load(); pt != nil && pt.onMainSocketRx(b, ipp) {
+		return false, false
+	}
 	var ep *endpoint
 
 	var geneve packet.GeneveHeader
@@ -2855,6 +2861,9 @@ func (c *Conn) enqueueCallMeMaybe(derpAddr netip.AddrPort, de *endpoint) {
 	for _, ep := range c.lastEndpoints {
 		eps = append(eps, ep.Addr)
 	}
+	if pt := c.punchT.Load(); pt != nil {
+		eps = pt.augmentCallMeMaybeAddrs(eps)
+	}
 	go de.c.sendDiscoMessage(epAddr{ap: derpAddr}, de.publicKey, epDisco.key(), &disco.CallMeMaybe{MyNumber: eps}, discoLog)
 	if debugSendCallMeUnknownPeer() {
 		// Send a callMeMaybe packet to a non-existent peer
@@ -3719,6 +3728,14 @@ func (c *connBind) Open(ignoredPort uint16) ([]conn.ReceiveFunc, uint16, error) 
 		fns = append(fns, c.mkReceiveFunc(cfg))
 	}
 	fns = append(fns, c.mkReceiveDERPFunc())
+	if hasUDPTransport {
+		// Route B: punch controller only sends/receives 4-byte magic on the main
+		// socket (handled via receiveIP -> onMainSocketRx). It owns no socket and
+		// registers no extra ReceiveFunc with wireguard-go.
+		if pt := newPunchTunnel(c.Conn); pt != nil {
+			c.punchT.Store(pt)
+		}
+	}
 	return fns, c.LocalPort(), nil
 }
 
@@ -3772,7 +3789,11 @@ func (c *connBind) ReceiveNames() []string {
 	for _, cfg := range c.udpReceiveConfigs() {
 		names = append(names, c.receiveName(cfg.family, cfg.socket))
 	}
-	return append(names, receiveDERPName)
+	names = append(names, receiveDERPName)
+	if hasUDPTransport {
+		names = append(names, "ReceivePunch")
+	}
+	return names
 }
 
 // receiveName returns the name of the ReceiveFunc reading from socket sock of
