@@ -238,19 +238,35 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   App, Tailscaled, Sunshine: string;
+  OldStateDir, NewStateDir, OldStateFile, NewStateFile: string;
 begin
   if CurStep <> ssPostInstall then
     Exit;
 
   App := ExpandConstant('{app}');
+  DeleteFile(App + '\bin\tailscaled.exe.orig-bak');
   Tailscaled := App + '\bin\tailscaled.exe';
   Sunshine := App + '\bin\sunshine\sunshine.exe';
+
+  // 状态目录统一到 {commonappdata}\Starling，与官方 Tailscale 目录隔离
+  OldStateDir := ExpandConstant('{commonappdata}') + '\Tailscale';
+  NewStateDir := ExpandConstant('{commonappdata}') + '\Starling';
+  OldStateFile := OldStateDir + '\server-state.conf';
+  NewStateFile := NewStateDir + '\server-state.conf';
+  ForceDirectories(NewStateDir);
+  // 收紧新目录 ACL（仅 SYSTEM 与 Administrators 完全控制，普通用户不可读私钥）
+  RunHidden('icacls.exe', '"' + NewStateDir + '" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F');
+  // 旧版未指定 --state 时状态落在 ProgramData\Tailscale：仅在目标不存在时复制迁移，
+  // 覆盖安装不丢登录态与节点 IP；旧目录保留不动，留作冷备份（新版不再读写它）
+  if (not FileExists(NewStateFile)) and FileExists(OldStateFile) then
+    CopyFile(OldStateFile, NewStateFile, False);
 
   // 网络层注册为系统服务（服务已存在时该命令会失败，忽略即可）
   RunHidden(Tailscaled, 'install-system-daemon');
   // 固定 UDP 41641：随机端口打洞基本必然失败只能靠中继
-  // binPath 整体必须包一层引号，否则 sc 会在路径空格处截断，--port 丢失
-  RunHidden('sc.exe', 'config ' + ServiceName + ' binPath= "\"' + Tailscaled + '\" --port=41641"');
+  // binPath 整体必须包一层引号，否则 sc 会在路径空格处截断，--port 丢失；
+  // --state 显式指定独立状态文件，子进程透传修复后会解析它
+  RunHidden('sc.exe', 'config ' + ServiceName + ' binPath= "\"' + Tailscaled + '\" --port=41641 --state=' + NewStateFile + '"');
   RunHidden('sc.exe', 'start ' + ServiceName);
 
   // 防火墙：可执行程序 + 被控端口段（TCP 47984-48010 / UDP 47998-48000）
