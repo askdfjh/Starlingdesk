@@ -24,6 +24,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -207,7 +208,13 @@ func (service *ipnService) Execute(args []string, r <-chan svc.ChangeRequest, ch
 		if service.Policy != nil {
 			publicID = service.Policy.PublicID.String()
 		}
-		args := []string{"/subproc", publicID}
+		// Forward parent flags (such as --port and --state) to the child process,
+		// placing them before /subproc so that flag.Parse picks them up.
+		var childFlags []string
+		flag.Visit(func(f *flag.Flag) {
+			childFlags = append(childFlags, fmt.Sprintf("--%s=%s", f.Name, f.Value.String()))
+		})
+		args := append(childFlags, "/subproc", publicID)
 		// Make a logger without a date prefix, as filelogger
 		// and logtail both already add their own. All we really want
 		// from the log package is the automatic newline.
@@ -348,10 +355,11 @@ func beWindowsSubprocess() bool {
 		return true
 	}
 
-	if len(os.Args) != 3 || os.Args[1] != "/subproc" {
+	// Flags precede /subproc; check the remaining positional arguments.
+	if flag.NArg() != 2 || flag.Arg(0) != "/subproc" {
 		return false
 	}
-	logID := os.Args[2]
+	logID := flag.Arg(1)
 
 	// Remove the date/time prefix; the logtail + file loggers add it.
 	log.SetFlags(0)
@@ -428,16 +436,17 @@ func reportSideloadingState() {
 }
 
 func beFirewallKillswitch() bool {
-	if len(os.Args) != 3 || os.Args[1] != "/firewall" {
+	if flag.NArg() != 2 || flag.Arg(0) != "/firewall" {
 		return false
 	}
 
+	guidArg := flag.Arg(1)
 	log.SetFlags(0)
-	log.Printf("killswitch subprocess starting, tailscale GUID is %s", os.Args[2])
+	log.Printf("killswitch subprocess starting, tailscale GUID is %s", guidArg)
 
-	guid, err := windows.GUIDFromString(os.Args[2])
+	guid, err := windows.GUIDFromString(guidArg)
 	if err != nil {
-		log.Fatalf("invalid GUID %q: %v", os.Args[2], err)
+		log.Fatalf("invalid GUID %q: %v", guidArg, err)
 	}
 
 	luid, err := winipcfg.LUIDFromGUID(&guid)
